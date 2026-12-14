@@ -1,0 +1,60 @@
+name: DC Lab Sim production smoke test
+on:
+  push:
+    branches: [qa/production-v1.7.0]
+permissions: {}
+jobs:
+  verify-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check public HTML, compiled resources and rendered version
+        run: |
+          python3 - <<'PY'
+          from urllib.request import urlopen, Request
+          import re, subprocess, tempfile, sys
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin, urlsplit
+          root = 'https://www.dclabsim.com/'
+          def get(path):
+              url = urljoin(root, path)
+              assert urlsplit(url).netloc == 'www.dclabsim.com' and urlsplit(url).scheme == 'https'
+              with urlopen(Request(url, headers={'Cache-Control':'no-cache'}), timeout=20) as response:
+                  print(path, response.status, response.headers.get('Content-Type'), response.headers.get('Last-Modified'), flush=True)
+                  return response.read()
+          class Text(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.data=[]
+                  self.skip=False
+              def handle_starttag(self,tag,attrs):
+                  if tag in ('style','script','noscript'): self.skip=True
+              def handle_endtag(self,tag):
+                  if tag in ('style','script','noscript'): self.skip=False
+              def handle_data(self,d):
+                  if not self.skip: self.data.append(d)
+          html=get('/').decode()
+          print('Catalog:', re.findall(r'\d+ (?:guided scenarios|simulated commands)',html))
+          assets=re.findall(r'(?:src|href)="(/assets/[^"]+\.(?:js|css))"',html)
+          assert assets, 'Missing compiled assets'
+          for path in assets:
+              body=get(path)
+              assert len(body)>50 and b'<html' not in body[:100].lower()
+          with tempfile.TemporaryDirectory() as profile:
+              result=subprocess.run(['google-chrome','--headless','--disable-gpu','--user-data-dir='+profile,'--window-size=1920,1080','--virtual-time-budget=5000','--dump-dom',root],capture_output=True,timeout=70)
+              print('Chrome exit status', result.returncode)
+              if result.returncode:
+                  print(result.stderr.decode(errors='replace')[-500:])
+              parsed=Text()
+              dom=result.stdout.decode(errors='replace')
+              parsed.feed(dom)
+              visible=' '.join(parsed.data)
+              versions=sorted(set(re.findall(r'v\s*1\.\d+\.\d+',visible)))
+              print('Visible versions:',versions)
+              checks={s:s in visible for s in ['Cluster Health','Labs & Scenarios','Exams','Sign in']}
+              checks['Terminal']='data-testid="terminal"' in dom
+              checks['v1.7.0']=bool(re.search(r'v\s*1\.7\.0\b',visible))
+              checks['Catalog']='215 simulated commands' in html and '40 guided scenarios' in html
+              print('Checks:',checks)
+              if not all(checks.values()): sys.exit(1)
+          PY
