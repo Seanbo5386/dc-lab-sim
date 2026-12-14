@@ -113,6 +113,8 @@ function convertValidation(
       expectedCommands,
       outputPattern: validation.pattern,
       requireAllCommands: expectedCommands.length > 1,
+      matchArguments: true,
+      expectedFailure: validation.expectedFailure,
     });
   } else if (validation.type === "output" && validation.pattern) {
     rules.push({

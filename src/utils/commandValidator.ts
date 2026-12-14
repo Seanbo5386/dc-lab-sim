@@ -1,3 +1,53 @@
+import type { CommandResult } from "@/types/commands";
+import type { ScenarioStep } from "@/types/scenarios";
+
+/** A help page never demonstrates a lab action. Some tools use -h for units. */
+function isHelpRequest(command: string): boolean {
+  const [tool, ...args] = command.trim().split(/\s+/);
+  return (
+    args.includes("--help") ||
+    args[0] === "help" ||
+    (args.includes("-h") && !["free", "df", "du", "lfs", "ls"].includes(tool))
+  );
+}
+
+/** Keep failed attempts out of the history used to complete later commands. */
+export function canCreditMissionCommand(
+  command: string,
+  result: Pick<CommandResult, "exitCode" | "output">,
+  step: ScenarioStep,
+): boolean {
+  if (isHelpRequest(command)) return false;
+  if (result.exitCode === 0) return true;
+  return !!step.validationRules?.some(
+    ({ expectedFailure, expectedCommands }) =>
+      expectedFailure &&
+      result.exitCode === expectedFailure.exitCode &&
+      result.output.includes(expectedFailure.contains) &&
+      validateCommandExecuted(command, expectedCommands ?? []),
+  );
+}
+
+function normalizeCommand(command: string): string {
+  let normalized = expandShellSubstitutions(command.trim()).replace(
+    /^sudo\s+/,
+    "",
+  );
+  if (normalized.startsWith("nvidia-smi ")) {
+    normalized = normalized
+      .replace(/(\s)--gpu-reset(?=\s|$)/g, "$1-r")
+      .replace(/(\s)--query(?=\s|$)/g, "$1-q")
+      .replace(/(\s)--id(?:=|\s+)/g, "$1-i ");
+    if (/^nvidia-smi\s+nvlink\s/.test(normalized)) {
+      normalized = normalized.replace(/\s--status\b/, " -s");
+    }
+  }
+  if (/^dcgmi\s+diag\s/.test(normalized)) {
+    normalized = normalized.replace(/\s--run(?:=|\s+)/, " -r ");
+  }
+  return normalized;
+}
+
 /**
  * Parses a command into its components
  */
@@ -84,9 +134,8 @@ export function validateCommandExecuted(
   executedCommand: string,
   expectedCommands: string[],
 ): boolean {
-  const normalizedExecuted = expandShellSubstitutions(
-    executedCommand.trim().toLowerCase(),
-  );
+  const normalizedExecuted = normalizeCommand(executedCommand);
+  if (isHelpRequest(normalizedExecuted)) return false;
 
   // Check for common invalid patterns first
   const invalidPatterns = [
@@ -106,17 +155,20 @@ export function validateCommandExecuted(
   const executedParsed = parseCommand(normalizedExecuted);
 
   return expectedCommands.some((expected) => {
-    const normalizedExpected = expandShellSubstitutions(
-      expected.trim().toLowerCase(),
-    );
+    const normalizedExpected = normalizeCommand(expected);
     const expectedParsed = parseCommand(normalizedExpected);
 
     // Strategy 1: Exact match
-    if (normalizedExecuted === normalizedExpected) {
+    if (
+      normalizedExecuted === normalizedExpected ||
+      (!normalizedExpected.includes(" ") &&
+        normalizedExecuted.toLowerCase() === normalizedExpected.toLowerCase())
+    ) {
       return true;
     }
 
     // Strategy 2: For piped commands, check each segment matches fully
+    if (expectedParsed.isPiped && !executedParsed.isPiped) return false;
     if (executedParsed.isPiped && expectedParsed.isPiped) {
       const execPipes = executedParsed.pipedCommands || [];
       const expPipes = expectedParsed.pipedCommands || [];
@@ -138,6 +190,12 @@ export function validateCommandExecuted(
 
     // Strategy 3: Base command and flags matching
     if (executedParsed.baseCommand === expectedParsed.baseCommand) {
+      // A version banner does not demonstrate a different operation.
+      if (
+        executedParsed.flags.has("version") &&
+        !expectedParsed.flags.has("version")
+      )
+        return false;
       // If expected command has no flags/args, just matching base command is enough
       if (expectedParsed.flags.size === 0 && expectedParsed.args.length === 0) {
         return true;
@@ -208,7 +266,7 @@ export function validateCommandExecuted(
         const expTarget = expectedParsed.args[1]?.toLowerCase();
 
         // Handle variations: "node", "nodes", "partition", "partitions"
-        if (execTarget && expTarget) {
+        if (execTarget && expTarget && expectedParsed.args.length === 2) {
           const normalizeTarget = (t: string) => t.replace(/s$/, ""); // Remove trailing 's'
           return normalizeTarget(execTarget) === normalizeTarget(expTarget);
         }

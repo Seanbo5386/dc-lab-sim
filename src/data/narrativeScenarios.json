@@ -4013,7 +4013,7 @@
       "narrative": {
         "hook": "System logs flooded with 'XID 79' errors, jobs failing randomly.",
         "setting": "Production cluster showing GPU errors that don't point to obvious hardware failure.",
-        "resolution": "Trace XID 79 (GPU fallen off bus) to thermal cycling causing PCIe connector issues."
+        "resolution": "You found an inaccessible GPU on dgx-05, captured the evidence and drained the node for inspection. The cause of the PCIe loss still needs investigation."
       },
       "commandFamilies": [
         "diagnostics",
@@ -4026,35 +4026,19 @@
       "steps": [
         {
           "id": "step-1",
-          "situation": "Monitoring alerts show frequent XID 79 errors on dgx-05 over the past 24 hours.",
-          "task": "Check system logs for XID error patterns and frequency.",
+          "situation": "Monitoring has reported an XID 79 error on dgx-05.",
+          "task": "Connect to dgx-05 and find the XID event in the kernel log.",
           "expectedCommands": ["ssh dgx-05", "dmesg | grep -i xid"],
           "hints": [
             "First SSH to the affected node to check its local logs",
             "dmesg for kernel messages",
             "Look for NVRM XID errors",
-            "Note error frequency"
+            "Note the affected device and XID code."
           ],
           "validation": {
             "type": "command",
             "command": "dmesg",
             "pattern": "XID|NVRM|error"
-          }
-        },
-        {
-          "id": "step-2",
-          "situation": "dmesg shows 'XID 79' errors occurring every 2-3 hours, affecting different GPUs.",
-          "task": "Check current GPU status using nvidia-smi.",
-          "expectedCommands": ["nvidia-smi"],
-          "hints": [
-            "nvidia-smi shows GPU health",
-            "Look for missing or errored GPUs",
-            "Note affected GPU indices"
-          ],
-          "validation": {
-            "type": "command",
-            "command": "nvidia-smi",
-            "pattern": "GPU|ERR"
           },
           "autoFaults": [
             {
@@ -4067,7 +4051,23 @@
                 "description": "GPU has fallen off the bus"
               }
             }
+          ]
+        },
+        {
+          "id": "step-2",
+          "situation": "Check whether all eight GPUs are still accessible after the XID event.",
+          "task": "Check current GPU status using nvidia-smi.",
+          "expectedCommands": ["nvidia-smi"],
+          "hints": [
+            "nvidia-smi shows GPU health",
+            "Look for missing or errored GPUs",
+            "Note affected GPU indices"
           ],
+          "validation": {
+            "type": "command",
+            "command": "nvidia-smi",
+            "pattern": "GPU|ERR"
+          },
           "quiz": {
             "question": "What does XID 79 (GPU has fallen off the bus) typically indicate?",
             "options": [
@@ -4082,7 +4082,7 @@
         },
         {
           "id": "step-3",
-          "situation": "Currently all 8 GPUs are visible but GPU 5 was recently reset. Pattern suggests intermittent failures.",
+          "situation": "GPU 5 is missing from the table. Check for a matching hardware event.",
           "task": "Check BMC System Event Log for correlated hardware events.",
           "expectedCommands": ["ipmitool sel elist"],
           "hints": [
@@ -4098,7 +4098,7 @@
         },
         {
           "id": "step-4",
-          "situation": "SEL shows thermal events preceding each XID error by 5-10 minutes.",
+          "situation": "The event log identifies GPU 5. Check whether current sensor readings suggest a thermal problem.",
           "task": "Check current thermal sensor readings across the system.",
           "expectedCommands": ["sensors"],
           "hints": [
@@ -4125,13 +4125,12 @@
         },
         {
           "id": "step-5",
-          "situation": "Ambient temperature in the rack area shows significant variation. HVAC issue suspected.",
-          "task": "Check historical temperature data in the BMC.",
+          "situation": "A single temperature reading cannot establish whether the rack has been overheating.",
+          "task": "Read the current inlet temperature and check the sensor status.",
           "expectedCommands": ["ipmitool sensor get 'Inlet Temp'"],
           "hints": [
-            "ipmitool sensor get specific sensor",
-            "Look for temp trends",
-            "BMC may log history"
+            "Use ipmitool sensor get with the sensor name in quotes.",
+            "Compare the live reading to the reported thresholds."
           ],
           "validation": {
             "type": "command",
@@ -4141,13 +4140,13 @@
         },
         {
           "id": "step-6",
-          "situation": "Inlet temperature varies 15C over the course of each day. HVAC cycling too aggressively.",
+          "situation": "The inlet temperature alone cannot explain the loss of GPU 5.",
           "task": "Document GPU health status before scheduling maintenance.",
           "expectedCommands": ["nvidia-smi -q"],
           "hints": [
             "nvidia-smi -q for details",
             "Check ECC errors",
-            "Document all 8 GPUs"
+            "Compare the attached GPU count with the expected eight."
           ],
           "validation": {
             "type": "command",
@@ -4157,7 +4156,7 @@
         },
         {
           "id": "step-7",
-          "situation": "GPU health looks okay but XID errors are accumulating. Create support bundle.",
+          "situation": "Capture the current state before maintenance changes the evidence.",
           "task": "Generate nvidia-bug-report for detailed analysis.",
           "expectedCommands": ["nvidia-bug-report.sh"],
           "hints": [
@@ -4173,34 +4172,38 @@
         },
         {
           "id": "step-8",
-          "situation": "Bug report captured. Need to stabilize the system while facilities fixes HVAC.",
-          "task": "Run DCGM diagnostics to assess current GPU health.",
+          "situation": "The bug report is saved. A GPU has fallen off the bus and may be unreachable during diagnostics.",
+          "task": "Run level 2 DCGM diagnostics and identify any GPU that cannot be tested.",
           "expectedCommands": ["dcgmi diag -r 2"],
           "hints": [
             "dcgmi diag -r 2",
             "Check for hardware degradation",
-            "Document any failures"
+            "An XID 79 error means DCGM cannot reach the affected GPU."
           ],
           "validation": {
             "type": "command",
             "command": "dcgmi",
-            "pattern": "diag"
+            "pattern": "diag",
+            "expectedFailure": {
+              "exitCode": 1,
+              "contains": "GPU has fallen off the bus (XID 79)"
+            }
           },
           "quiz": {
-            "question": "Why run diagnostics on a thermally-stressed system?",
+            "question": "What does it mean if DCGM reports that a GPU has fallen off the bus?",
             "options": [
-              "Heat reveals hidden defects",
-              "Establish baseline before changes",
-              "Required for warranty",
-              "Verify cooling is adequate"
+              "The GPU passed the level 2 tests",
+              "The GPU is inaccessible, so its health could not be verified",
+              "A memory test found a correctable ECC error",
+              "The GPU is idle and ready for jobs"
             ],
             "correctIndex": 1,
-            "explanation": "Running diagnostics establishes a baseline of current GPU health before environmental changes, helping track whether conditions improve after the HVAC fix."
+            "explanation": "XID 79 signals that the GPU is no longer accessible over PCIe. Record the affected device and the diagnostic failure before attempting recovery."
           }
         },
         {
           "id": "step-9",
-          "situation": "Diagnostics show borderline results on GPU 5. Recommend proactive monitoring.",
+          "situation": "DCGM cannot reach GPU 5. Keep new jobs off dgx-05 while the fault is investigated.",
           "task": "Drain the node for inspection and potential PCIe reseat.",
           "expectedCommands": [
             "scontrol update nodename=dgx-05 state=drain reason='XID 79 PCIe reseat'"
@@ -4218,18 +4221,17 @@
         },
         {
           "id": "step-10",
-          "situation": "Node drained. After PCIe reseat and HVAC fix, verify recovery.",
-          "task": "Run final nvidia-smi check after maintenance.",
+          "situation": "Draining the node stops new work. The hardware fault still requires inspection.",
+          "task": "Run nvidia-smi again and confirm which GPU is missing before handing off the node.",
           "expectedCommands": ["nvidia-smi"],
           "hints": [
-            "nvidia-smi for GPU status",
-            "All 8 should be healthy",
-            "Monitor for future XID errors"
+            "Compare the GPU IDs with the expected range of 0 through 7.",
+            "Record the missing ID and XID code in the handoff."
           ],
           "validation": {
             "type": "command",
             "command": "nvidia-smi",
-            "pattern": "GPU|8"
+            "pattern": "XID 79|fallen off"
           }
         }
       ]
@@ -7440,7 +7442,7 @@
           "type": "command",
           "situation": "Mellanox adapters are managed through the MST (Mellanox Software Tools) device layer. Enumerate them first.",
           "task": "Start MST and list the discovered Mellanox devices.",
-          "expectedCommands": ["mst status", "mst start"],
+          "expectedCommands": ["mst start", "mst status"],
           "hints": [
             "'mst start' loads the MST kernel module.",
             "'mst status' lists the /dev/mst/* device paths you'll use with mlxconfig."

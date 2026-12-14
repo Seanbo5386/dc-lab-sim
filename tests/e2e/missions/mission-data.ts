@@ -2407,7 +2407,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-1",
         type: "command",
-        expectedCommands: ["mst status", "mst start"],
+        expectedCommands: ["mst start", "mst status"],
         hasQuiz: false,
       },
       {
