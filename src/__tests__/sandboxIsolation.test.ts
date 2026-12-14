@@ -143,7 +143,7 @@ describe("Sandbox Isolation", () => {
     applyFaultsToContext(faultsA, contextA);
 
     expect(contextA.getGPU("dgx-00", 0)?.activeFaultHeatWatts).toBe(
-      getRatedTDP("H100-SXM") * heatWattsFraction(95),
+      getRatedTDP("H100-SXM") * heatWattsFraction(93.5),
     );
 
     // Create scenario B — should have clean state
@@ -317,7 +317,7 @@ describe("Sandbox Isolation", () => {
     );
 
     expect(context.getGPU("dgx-00", 0)?.activeFaultHeatWatts).toBe(
-      getRatedTDP("H100-SXM") * heatWattsFraction(95),
+      getRatedTDP("H100-SXM") * heatWattsFraction(93.5),
     );
     expect(context.getMutationCount()).toBe(1);
 

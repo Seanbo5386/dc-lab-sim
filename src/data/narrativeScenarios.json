@@ -1881,7 +1881,7 @@
           "id": "step-5",
           "situation": "iblinkinfo confirms two links on the new node are at 1x width. All other nodes are at 4x. The problem is isolated to this node's ports.",
           "task": "Use mlxcables to inspect the transceiver module information on the affected ports.",
-          "expectedCommands": ["mlxcables"],
+          "expectedCommands": ["mst start", "mlxcables"],
           "hints": [
             "mlxcables shows cable and transceiver details",
             "Check the transceiver type and status",
@@ -2121,7 +2121,7 @@
           "id": "step-6",
           "situation": "mlxlink shows marginal eye height on 2 of 4 lanes. The cables on these ports likely have dirty connectors or micro-bends.",
           "task": "Check the cable information with mlxcables to document which cables need replacement.",
-          "expectedCommands": ["mlxcables"],
+          "expectedCommands": ["mst start", "mlxcables"],
           "hints": [
             "mlxcables identifies cable types",
             "Note serial numbers for replacement",
@@ -3041,6 +3041,8 @@
               "severity": "warning",
               "parameters": {
                 "jobName": "resnet-bench",
+                "state": "PENDING",
+                "reasonPending": "Resources",
                 "nodeIds": ["dgx-05"],
                 "gpusPerNode": 8,
                 "runtime": "0:45:12",
@@ -3053,6 +3055,8 @@
               "severity": "warning",
               "parameters": {
                 "jobName": "vae-training",
+                "state": "PENDING",
+                "reasonPending": "Resources",
                 "nodeIds": ["dgx-06"],
                 "gpusPerNode": 8,
                 "runtime": "5:10:30",
@@ -4235,9 +4239,9 @@
       "domain": 5,
       "title": "The Memory Mystery",
       "narrative": {
-        "hook": "Training jobs crash with 'CUDA out of memory' despite plenty of GPU memory showing available.",
+        "hook": "Training on GPU 0 fails with CUDA out-of-memory errors long after the last scheduled job ended.",
         "setting": "Users report impossible memory errors on jobs that ran fine last week.",
-        "resolution": "Discover memory fragmentation from leaked allocations in a shared PyTorch environment."
+        "resolution": "Trace a lingering GPU allocation to an orphaned training container, stop it safely and confirm the memory is available again."
       },
       "commandFamilies": [
         "gpu-monitoring",
@@ -4258,15 +4262,15 @@
           "validation": {
             "type": "none"
           },
-          "conceptContent": "Each NVIDIA {{GPU_MODEL}} GPU has {{GPU_MEMORY_GB}} GB of {{GPU_MEMORY_TYPE}} memory. GPU memory is divided into: framebuffer (FB) for tensor data and model weights, reserved memory for the driver and ECC overhead (~5-6%), and BAR1 memory for CPU-side mapping. Common causes of out-of-memory errors: leaked GPU contexts from previous jobs, memory fragmentation, increased batch sizes, model size changes, or actual hardware ECC issues reducing usable memory. The nvidia-smi command shows current memory usage, while nvidia-smi pmon shows per-process memory consumption.",
+          "conceptContent": "Each NVIDIA {{GPU_MODEL}} GPU has {{GPU_MEMORY_GB}} GB of {{GPU_MEMORY_TYPE}} memory. Model weights, activations, gradients and optimizer state all compete for framebuffer memory. The driver also reserves space, and a running process can retain allocations even when its compute utilization falls to zero. Compare used and free memory with nvidia-smi, then use nvidia-smi pmon -s m to look for a process holding the allocation.",
           "tips": [
-            "GPU memory does not have swap — when it is full, allocations fail immediately",
+            "A low GPU utilization reading does not guarantee free memory.",
             "Always check for orphaned GPU processes from previous jobs with nvidia-smi pmon"
           ]
         },
         {
           "id": "step-2",
-          "situation": "Users report 'CUDA out of memory' when allocating 40GB on GPUs showing 70GB free.",
+          "situation": "The training team reports that a job which used to fit on GPU 0 now fails. Check this node for leftover memory allocations.",
           "task": "Check nvidia-smi to see current GPU memory state.",
           "expectedCommands": ["nvidia-smi"],
           "hints": [
@@ -4278,22 +4282,6 @@
             "type": "command",
             "command": "nvidia-smi",
             "pattern": "Memory|Used|Free"
-          }
-        },
-        {
-          "id": "step-3",
-          "situation": "nvidia-smi shows 10GB used but users can't allocate 40GB contiguous. Fragmentation suspected.",
-          "task": "Check what processes are using GPU memory.",
-          "expectedCommands": ["nvidia-smi pmon -s m"],
-          "hints": [
-            "nvidia-smi pmon for processes",
-            "Look for orphan processes",
-            "Check process owners"
-          ],
-          "validation": {
-            "type": "command",
-            "command": "nvidia-smi",
-            "pattern": "pmon|process"
           },
           "autoFaults": [
             {
@@ -4305,7 +4293,23 @@
                 "memoryUsed": 79000
               }
             }
+          ]
+        },
+        {
+          "id": "step-3",
+          "situation": "GPU 0 reports about 79,000 MiB in use. Find the process holding the memory.",
+          "task": "Check what processes are using GPU memory.",
+          "expectedCommands": ["nvidia-smi pmon -s m"],
+          "hints": [
+            "nvidia-smi pmon for processes",
+            "Look for orphan processes",
+            "Compare framebuffer usage by PID."
           ],
+          "validation": {
+            "type": "command",
+            "command": "nvidia-smi",
+            "pattern": "pmon|process"
+          },
           "quiz": {
             "question": "What causes GPU memory fragmentation?",
             "options": [
@@ -4320,12 +4324,12 @@
         },
         {
           "id": "step-4",
-          "situation": "Several zombie processes holding small GPU memory allocations found.",
-          "task": "Check which Slurm jobs these processes belong to.",
+          "situation": "A Python process is still holding GPU 0 memory. Check whether Slurm is running a job on this node.",
+          "task": "List active jobs and check the assigned nodes.",
           "expectedCommands": ["squeue"],
           "hints": [
             "squeue to see jobs",
-            "Match PIDs to jobs",
+            "Look for dgx-00 in NODELIST.",
             "Look for orphan processes"
           ],
           "validation": {
@@ -4336,7 +4340,7 @@
         },
         {
           "id": "step-5",
-          "situation": "Orphan processes from completed jobs that didn't clean up properly.",
+          "situation": "No active job accounts for that process. Check for a training container left behind after the job ended.",
           "task": "Check if these are containerized jobs with cleanup issues.",
           "expectedCommands": ["docker ps"],
           "hints": [
@@ -4363,23 +4367,25 @@
         },
         {
           "id": "step-6",
-          "situation": "Found 3 orphan containers with GPU processes still running.",
-          "task": "Check dcgmi for detailed GPU memory state.",
-          "expectedCommands": ["dcgmi dmon -e 203,204"],
+          "situation": "The container orphan-gpu-0 is still running. Measure the memory available to a new job on GPU 0.",
+          "task": "Query used and free memory on just GPU 0 in CSV format.",
+          "expectedCommands": [
+            "nvidia-smi --query-gpu=memory.used,memory.free --format=csv -i 0"
+          ],
           "hints": [
-            "dcgmi dmon for metrics",
-            "Check memory allocation",
-            "Look for leaks"
+            "Use --query-gpu=memory.used,memory.free",
+            "Add --format=csv",
+            "Select GPU 0 with -i 0"
           ],
           "validation": {
             "type": "command",
-            "command": "dcgmi",
-            "pattern": "dmon|memory"
+            "command": "nvidia-smi",
+            "pattern": "memory.used|memory.free"
           }
         },
         {
           "id": "step-7",
-          "situation": "DCGM shows fragmented memory allocation pattern. Need to clean up and reset.",
+          "situation": "The training team confirms that orphan-gpu-0 belongs to a finished job and authorizes its removal.",
           "task": "Document current state before cleanup.",
           "expectedCommands": ["nvidia-smi"],
           "hints": [
@@ -4395,7 +4401,7 @@
         },
         {
           "id": "step-8",
-          "situation": "State documented. Time to clean up orphan processes and containers.",
+          "situation": "The evidence is recorded. Keep new jobs off the node during cleanup.",
           "task": "Drain the node to prevent new jobs while cleaning up.",
           "expectedCommands": [
             "scontrol update nodename=dgx-00 state=drain reason='GPU memory cleanup'"
@@ -4413,40 +4419,40 @@
         },
         {
           "id": "step-9",
-          "situation": "Node drained. Clean up orphan containers.",
-          "task": "Remove stopped and orphan containers.",
-          "expectedCommands": ["docker container prune -f"],
+          "situation": "The node is drained. The orphan was launched with automatic removal on exit.",
+          "task": "Stop only the confirmed orphan container.",
+          "expectedCommands": ["docker stop orphan-gpu-0"],
           "hints": [
-            "docker container prune",
-            "Or docker rm specific containers",
-            "Verify GPU processes stop"
+            "docker container prune only removes stopped containers.",
+            "Use docker stop with the name shown by docker ps.",
+            "The approved target is orphan-gpu-0."
           ],
           "validation": {
             "type": "command",
             "command": "docker",
-            "pattern": "prune|rm|stop"
+            "pattern": "stop"
           },
           "quiz": {
-            "question": "After cleaning containers, why might GPU memory still be fragmented?",
+            "question": "Why would docker container prune leave this memory allocation in place?",
             "options": [
-              "Containers don't use GPU memory",
-              "CUDA contexts persist until process dies",
-              "Memory is physically damaged",
-              "Driver caches allocations"
+              "Prune restarts every container",
+              "Prune only removes stopped containers",
+              "Prune clears framebuffer memory",
+              "GPU drivers block container removal"
             ],
             "correctIndex": 1,
-            "explanation": "CUDA contexts and memory allocations persist until the process fully terminates. Simply stopping containers might not fully release GPU resources."
+            "explanation": "The Python process was still running. Stopping the confirmed orphan terminates its process and lets the driver reclaim its allocations."
           }
         },
         {
           "id": "step-10",
-          "situation": "Containers removed. Verify GPU memory is cleared.",
+          "situation": "The orphan has stopped. Verify that GPU 0 released its training allocation.",
           "task": "Check nvidia-smi to confirm memory is freed.",
           "expectedCommands": ["nvidia-smi"],
           "hints": [
             "nvidia-smi for memory state",
             "Should show minimal usage",
-            "All 8 GPUs should be clean"
+            "The Python process should have disappeared."
           ],
           "validation": {
             "type": "command",
@@ -5026,9 +5032,9 @@
         },
         {
           "id": "step-7",
-          "situation": "MST shows two ConnectX-7 HCA devices. Need to verify firmware configuration.",
+          "situation": "MST lists the {{NET_HCA_MODEL}} adapters. Need to verify firmware configuration.",
           "task": "Query the HCA firmware configuration using mlxconfig.",
-          "expectedCommands": ["mlxconfig -d /dev/mst/mt4129_pciconf0 q"],
+          "expectedCommands": ["mlxconfig -d {{HCA_DEVICE}} q"],
           "hints": [
             "mlxconfig -d <device> q queries config",
             "Check link type settings",
@@ -5356,7 +5362,7 @@
           "id": "step-5",
           "situation": "GRES configuration file updated with correct GPU mappings. Time to test GPU job submission.",
           "task": "Submit a test job that requests one GPU to verify GRES scheduling works.",
-          "expectedCommands": ["sbatch --gres=gpu:1"],
+          "expectedCommands": ["sbatch --gres=gpu:1 --wrap=\"nvidia-smi -L\""],
           "hints": [
             "sbatch --gres=gpu:N requests GPUs",
             "Start with 1 GPU to test",
@@ -5516,7 +5522,7 @@
           "id": "step-2",
           "situation": "Docker is running with nvidia runtime available. Time to pull an NGC container image.",
           "task": "Pull the official NVIDIA PyTorch container from NGC (NVIDIA GPU Cloud).",
-          "expectedCommands": ["docker pull nvcr.io/nvidia/pytorch"],
+          "expectedCommands": ["docker pull nvcr.io/nvidia/pytorch:24.01-py3"],
           "hints": [
             "nvcr.io is the NGC registry",
             "Pull takes time for large images",
@@ -5532,7 +5538,9 @@
           "id": "step-3",
           "situation": "PyTorch container pulled successfully. Test GPU access inside the container.",
           "task": "Run the container with GPU access to verify GPUs are visible inside.",
-          "expectedCommands": ["docker run --rm --gpus all"],
+          "expectedCommands": [
+            "docker run --rm --gpus all nvcr.io/nvidia/pytorch:24.01-py3 nvidia-smi -L"
+          ],
           "hints": [
             "docker run --rm --gpus all",
             "Run nvidia-smi inside container",
@@ -5559,7 +5567,9 @@
           "id": "step-4",
           "situation": "Docker GPU access works. Now set up Enroot for HPC container workflows.",
           "task": "Import a container image into Enroot format for use with Slurm.",
-          "expectedCommands": ["enroot import"],
+          "expectedCommands": [
+            "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3"
+          ],
           "hints": [
             "enroot import converts Docker images",
             "Creates .sqsh squashfs file",
@@ -5575,7 +5585,7 @@
           "id": "step-5",
           "situation": "Container imported as squashfs image. Create an Enroot container from it.",
           "task": "Create an Enroot container from the imported image for job execution.",
-          "expectedCommands": ["enroot create"],
+          "expectedCommands": ["enroot create --name pytorch pytorch.sqsh"],
           "hints": [
             "enroot create from .sqsh file",
             "Creates container root filesystem",
@@ -5618,7 +5628,9 @@
           "id": "step-7",
           "situation": "Enroot containers are ready. Test running a container job through Slurm with Pyxis.",
           "task": "Submit a Slurm job that uses a container image to run nvidia-smi inside the container.",
-          "expectedCommands": ["srun --container-image"],
+          "expectedCommands": [
+            "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi"
+          ],
           "hints": [
             "srun --container-image= specifies image",
             "Pyxis plugin handles container launch",
@@ -6046,7 +6058,7 @@
           "id": "step-1",
           "situation": "First HPL run achieved only 65% of theoretical peak. Need to understand the HPL configuration.",
           "task": "Examine the HPL input file to check problem size and process grid configuration.",
-          "expectedCommands": ["cat HPL.dat"],
+          "expectedCommands": ["cat /root/HPL.dat"],
           "hints": [
             "HPL.dat contains benchmark parameters",
             "Check N (problem size)",
@@ -7444,10 +7456,7 @@
           "type": "command",
           "situation": "Confirm the adapter firmware and key configuration (link type set to InfiniBand, not Ethernet) before bringing links up.",
           "task": "Query a Mellanox adapter's configuration.",
-          "expectedCommands": [
-            "mlxconfig -d /dev/mst/mt4129_pciconf0 q",
-            "mlxconfig"
-          ],
+          "expectedCommands": ["mlxconfig -d {{HCA_DEVICE}} q"],
           "hints": [
             "'mlxconfig -d <device> q' queries current config.",
             "LINK_TYPE_P1 should be IB for an InfiniBand fabric."
@@ -7833,10 +7842,7 @@
           "type": "command",
           "situation": "Now prove the GRES plumbing end-to-end by submitting a trivial GPU job.",
           "task": "Submit a batch job that requests one GPU.",
-          "expectedCommands": [
-            "sbatch --gres=gpu:1 --wrap=\"nvidia-smi -L\"",
-            "sbatch"
-          ],
+          "expectedCommands": ["sbatch --gres=gpu:1 --wrap=\"nvidia-smi -L\""],
           "hints": [
             "A --gres=gpu:1 request exercises the scheduler's GPU binding.",
             "sbatch returns a job ID on success."
@@ -7947,8 +7953,7 @@
           "situation": "First confirm the Docker runtime can expose GPUs to containers.",
           "task": "Run a container with GPU access and list the GPUs from inside it.",
           "expectedCommands": [
-            "docker run --rm --gpus all nvidia/cuda:12.2.0-base nvidia-smi -L",
-            "docker run --rm --gpus all"
+            "docker run --rm --gpus all nvidia/cuda:12.2.0-base nvidia-smi -L"
           ],
           "hints": [
             "'--gpus all' hands every GPU to the container.",
@@ -7993,8 +7998,7 @@
           "situation": "Convert an NGC image into an Enroot squashfs for unprivileged execution.",
           "task": "Import an NGC image with Enroot.",
           "expectedCommands": [
-            "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3",
-            "enroot import"
+            "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3"
           ],
           "hints": [
             "'enroot import docker://...' pulls and converts to a .sqsh.",
@@ -8011,10 +8015,7 @@
           "type": "command",
           "situation": "Create a writable container root from the imported image.",
           "task": "Create an Enroot container.",
-          "expectedCommands": [
-            "enroot create --name pytorch pytorch.sqsh",
-            "enroot create"
-          ],
+          "expectedCommands": ["enroot create --name pytorch pytorch.sqsh"],
           "hints": [
             "'enroot create' unpacks the squashfs into a container.",
             "Name it so you can start it by name."
@@ -8047,8 +8048,7 @@
           "situation": "Now the payoff: launch the container through Slurm with Pyxis so it runs on a compute node with GPUs.",
           "task": "Use srun with the Pyxis --container-image flag to run a GPU container.",
           "expectedCommands": [
-            "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi",
-            "srun --container-image"
+            "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi"
           ],
           "hints": [
             "Pyxis adds --container-image to srun.",
@@ -8175,8 +8175,7 @@
           "situation": "Now scale across nodes. Multi-node collectives go over InfiniBand, so this validates the fabric end-to-end.",
           "task": "Launch a multi-node all-reduce via mpirun across the cluster.",
           "expectedCommands": [
-            "mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1",
-            "mpirun"
+            "mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1"
           ],
           "hints": [
             "-np 64 spans all 64 ranks; -g 1 = one GPU per rank.",

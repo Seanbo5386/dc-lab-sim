@@ -132,7 +132,7 @@ describe("applyRemediation", () => {
       rxErrors: 0,
     });
     // off-bus does not change temperature, so recovery must not touch it
-    expect(r.gpuUpdates?.temperature).toBeUndefined();
+    expect(r.gpuUpdates?.temperature).toBe(gpu.temperature);
   });
 
   it("reset-ecc-errors clears double-bit ECC", () => {
@@ -204,7 +204,7 @@ describe("applyRemediation", () => {
     expect(r.outcome).toBe("insufficient");
   });
 
-  it("power-cycle resolves a node-wide thermal alert, clearing the persistent fault heat term without snapping temperature", () => {
+  it("power-cycle resolves a node-wide thermal alert, clearing the heat source and limiting restart temperature", () => {
     const gpu = makeGpu({
       temperature: 95,
       activeFaultHeatWatts: 300,
@@ -216,7 +216,7 @@ describe("applyRemediation", () => {
       activeFaultHeatWatts: 0,
       healthStatus: "OK",
     });
-    expect(r.gpuUpdates).not.toHaveProperty("temperature");
+    expect(r.gpuUpdates?.temperature).toBe(83);
   });
 
   it("fabricmanager-restart resolves a downed NVLink", () => {

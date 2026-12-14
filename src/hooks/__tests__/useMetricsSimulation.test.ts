@@ -26,6 +26,25 @@ describe("useMetricsSimulation", () => {
     vi.useRealTimers();
   });
 
+  it("publishes a single snapshot per tick and saves progress without pausing", () => {
+    const { unmount } = renderHook(() => useMetricsSimulation(true));
+    const listener = vi.fn();
+    const unsubscribe = useSimulationStore.subscribe(listener);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    unsubscribe();
+    expect(listener).toHaveBeenCalledTimes(1);
+    useSimulationStore.setState({ completedScenarios: ["completed-mission"] });
+    act(() => {
+      vi.advanceTimersByTime(11000);
+    });
+    window.dispatchEvent(new Event("pagehide"));
+    const saved = JSON.parse(localStorage.getItem("nvidia-simulator-storage")!);
+    expect(saved.state.completedScenarios).toContain("completed-mission");
+    unmount();
+  });
+
   it("ticks the global cluster's GPU metrics when no scenario is active", () => {
     const nodeId = useSimulationStore.getState().cluster.nodes[0].id;
     // Force an active workload so the tick drives power/temp upward

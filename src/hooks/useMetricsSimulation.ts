@@ -103,7 +103,9 @@ export function useMetricsSimulation(isRunning: boolean): void {
         // a scenario's cluster was the one that mattered.
         const gpuToNode = new Map<string, string>();
 
-        targetCluster.nodes.forEach((node) => {
+        // Publish one immutable snapshot for all GPUs and HCAs. Each store
+        // mutation serializes the entire cluster for persistence.
+        const nodes = targetCluster.nodes.map((node) => {
           const updated = updater({
             gpus: node.gpus,
             hcas: node.hcas,
@@ -115,42 +117,44 @@ export function useMetricsSimulation(isRunning: boolean): void {
             gpuToNode.set(gpu.uuid, node.id);
           }
 
-          // Update GPUs - use shallow comparison for better performance
+          if (!isTickingScenario) {
+            const changed = updated.gpus.some(
+              (gpu, i) => !shallowCompareGPU(gpu, node.gpus[i]),
+            );
+            if (!changed && shallowCompareHCAs(updated.hcas, node.hcas))
+              return node;
+            return { ...node, ...updated };
+          }
+
+          // Sandboxes track individual mutations in their own event history.
           updated.gpus.forEach((gpu, idx) => {
             if (!shallowCompareGPU(gpu, node.gpus[idx])) {
               mutator.updateGPU(node.id, gpu.id, gpu);
             }
           });
 
-          // Update HCAs - use shallow comparison. Error counters still only
-          // change via explicit fault injection, never from ticking, but
-          // traffic counters now advance while the node has an allocated
-          // Slurm job (PHYS-7), so ticks genuinely produce HCA changes to
-          // write back. The global cluster takes the bulk updateHCAs path;
-          // a ticking sandbox writes just the changed ports' traffic
-          // counters through the mutator (ScenarioContext.updateHCA, added
-          // for K2 fault injection) so perfquery delta-sampling works
-          // inside missions too — srun routes setSlurmState("alloc") into
-          // the sandbox, so sandbox nodes are exactly where load shows up.
           if (!shallowCompareHCAs(updated.hcas, node.hcas)) {
-            if (isTickingScenario) {
-              updated.hcas.forEach((hca, hcaIdx) => {
-                hca.ports.forEach((port, portIdx) => {
-                  if (port !== node.hcas[hcaIdx]?.ports[portIdx]) {
-                    mutator.updateHCA(node.id, hca.id, port.portNumber, {
-                      xmitDataBytes: port.xmitDataBytes,
-                      rcvDataBytes: port.rcvDataBytes,
-                      xmitPkts: port.xmitPkts,
-                      rcvPkts: port.rcvPkts,
-                    });
-                  }
-                });
+            updated.hcas.forEach((hca, hcaIdx) => {
+              hca.ports.forEach((port, portIdx) => {
+                if (port !== node.hcas[hcaIdx]?.ports[portIdx]) {
+                  mutator.updateHCA(node.id, hca.id, port.portNumber, {
+                    xmitDataBytes: port.xmitDataBytes,
+                    rcvDataBytes: port.rcvDataBytes,
+                    xmitPkts: port.xmitPkts,
+                    rcvPkts: port.rcvPkts,
+                  });
+                }
               });
-            } else {
-              store.updateHCAs(node.id, updated.hcas);
-            }
+            });
           }
+          return node;
         });
+        if (
+          !isTickingScenario &&
+          nodes.some((node, i) => node !== targetCluster.nodes[i])
+        ) {
+          store.setCluster({ ...targetCluster, nodes });
+        }
 
         // Consume threshold events once per tick (after all nodes processed)
         const thresholdEvents = simulator

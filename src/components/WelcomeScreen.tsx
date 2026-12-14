@@ -88,7 +88,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onClose }) => {
               40 Missions
             </span>
             <span className="px-2.5 sm:px-5 text-center text-xs sm:text-sm text-gray-400">
-              229 Commands
+              215 Commands
             </span>
             <span className="px-2.5 sm:px-5 text-center text-xs sm:text-sm text-gray-400">
               6 Architectures

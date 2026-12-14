@@ -145,6 +145,7 @@ export class ContainerSimulator extends BaseSimulator {
       output += "Commands:\n";
       output += "  run       Create and run a new container\n";
       output += "  ps        List containers\n";
+      output += "  stop      Stop a running container\n";
       output += "  images    List images\n";
       output += "  pull      Download an image\n\n";
       output +=
@@ -159,16 +160,44 @@ export class ContainerSimulator extends BaseSimulator {
 
     const command = parsed.subcommands[0];
 
+    // Tie the orphan to the scenario GPU so resetting a sandbox also removes its process.
+    const node = this.getNode(context);
+    const orphans = (node?.gpus ?? [])
+      .filter((g) => g.faultPins?.memoryUsed)
+      .map((gpu) => ({
+        gpu,
+        id: "a1d3c560b" + String(gpu.id).padStart(3, "0"),
+        name: "orphan-gpu-" + gpu.id,
+        image: "pytorch:training",
+        command: "python train.py",
+        status: "Up 12 hours",
+      }));
+    const visible = [...this.containers, ...orphans];
+
+    if (command === "stop") {
+      const target = parsed.subcommands[1] ?? parsed.positionalArgs[0];
+      const item = orphans.find((o) => o.name === target || o.id === target);
+      if (!node || !item)
+        return this.createError(
+          target
+            ? "Error: No such running container: " + target
+            : "Usage: docker stop CONTAINER",
+        );
+      this.resolveMutator(context).updateGPU(node.id, item.gpu.id, {
+        memoryUsed: 0,
+        faultPins: { ...item.gpu.faultPins, memoryUsed: undefined },
+      });
+      return this.createSuccess(target + "\n");
+    }
     if (command === "info") {
-      const node = this.getNode(context);
       return this.createSuccess(`Client: Docker Engine - Community
  Version:           24.0.7
  Context:           default
  Debug Mode:        false
 
 Server: Docker Engine - Community
- Containers: ${this.containers.length}
-  Running: ${this.containers.filter((c) => c.status.startsWith("Up")).length}
+ Containers: ${visible.length}
+  Running: ${visible.filter((c) => c.status.startsWith("Up")).length}
   Paused: 0
   Stopped: ${this.containers.filter((c) => !c.status.startsWith("Up")).length}
  Images: ${this.images.length}
@@ -321,11 +350,11 @@ Server: Docker Engine - Community
         "PORTS".padEnd(COL_PORTS) +
         "NAMES\n";
 
-      if (this.containers.length === 0) {
+      if (visible.length === 0) {
         return this.createSuccess(output);
       }
 
-      this.containers.forEach((container) => {
+      visible.forEach((container) => {
         output +=
           container.id.padEnd(COL_CONTAINERID) +
           container.image.padEnd(COL_IMAGE) +

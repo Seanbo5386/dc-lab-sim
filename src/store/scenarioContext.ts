@@ -454,6 +454,10 @@ export class ScenarioContext {
             powerDraw: gpu.powerLimit * 0.15,
             temperature: 35 + Math.random() * 10,
             allocatedJobId: undefined,
+            faultPins: gpu.faultPins && {
+              ...gpu.faultPins,
+              utilization: undefined,
+            },
           };
           this.updateGPU(node.id, gpu.id, updates);
         }

@@ -495,10 +495,22 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     // Handle --query-gpu flag (CSV format queries)
     const queryGpuValue = this.getFlagString(parsed, ["query-gpu"]);
     if (queryGpuValue) {
-      // Filter out GPUs with XID 79
+      const selected = this.hasAnyFlag(parsed, ["i", "id"])
+        ? this.getFlagString(parsed, ["i", "id"])
+        : undefined;
+      if (selected !== undefined) {
+        const error = this.validateGpuIndexString(selected, node);
+        if (error) return error;
+      }
       const visibleGPUs = node.gpus.filter(
-        (gpu) => !this.hasGPUFallenOffBus(gpu),
+        (gpu) =>
+          !this.hasGPUFallenOffBus(gpu) &&
+          (selected === undefined || gpu.id === Number(selected)),
       );
+      if (selected !== undefined && !visibleGPUs.length)
+        return this.createError(
+          "Unable to query GPU " + selected + ": GPU is offline",
+        );
       const modifiedNode = { ...node, gpus: visibleGPUs };
       return this.handleQueryGpu(queryGpuValue, modifiedNode, parsed);
     }
@@ -934,7 +946,12 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     const modeValue = String(
       parsed.flags.get("c") ?? parsed.flags.get("compute-mode") ?? "",
     );
-    const newMode = NvidiaSmiSimulator.COMPUTE_MODES[modeValue];
+    const modes = NvidiaSmiSimulator.COMPUTE_MODES;
+    const newMode = Object.prototype.hasOwnProperty.call(modes, modeValue)
+      ? modes[modeValue]
+      : Object.values(modes).find(
+          (mode) => mode.toUpperCase() === modeValue.toUpperCase(),
+        );
     if (!newMode) {
       return this.createError(
         `Error: Invalid compute mode value: ${modeValue}\n` +
@@ -942,12 +959,17 @@ export class NvidiaSmiSimulator extends BaseSimulator {
       );
     }
 
-    this.resolveMutator(context).updateGPU(node.id, gpuId, {
-      computeMode: newMode,
-    });
-
+    const mutator = this.resolveMutator(context);
+    const targets = this.hasAnyFlag(parsed, ["i", "id"])
+      ? [gpuId]
+      : node.gpus.map((g) => g.id);
     return this.createSuccess(
-      `Compute mode for GPU ${gpuId} set to ${newMode}`,
+      targets
+        .map((id) => {
+          mutator.updateGPU(node.id, id, { computeMode: newMode });
+          return "Compute mode for GPU " + id + " set to " + newMode;
+        })
+        .join("\n"),
     );
   }
 
@@ -988,10 +1010,19 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     }
 
     const gpuIdStr = this.getFlagString(parsed, ["i", "id"]);
-    if (gpuIdStr === undefined) {
-      return this.createError(
-        "Error: GPU reset requires -i flag to specify GPU ID\nUsage: nvidia-smi --gpu-reset -i <gpu_id>",
+    if (!this.hasAnyFlag(parsed, ["i", "id"])) {
+      // A bare reset targets every GPU on this node. Preserve per-device
+      // failure messages, including off-bus devices that require a reboot.
+      const results = node.gpus.map((gpu) =>
+        this.handleGpuReset(
+          { ...parsed, flags: new Map(parsed.flags).set("i", String(gpu.id)) },
+          context,
+        ),
       );
+      const output = results.map((result) => result.output).join("\n");
+      return results.some((result) => result.exitCode !== 0)
+        ? this.createError(output)
+        : this.createSuccess(output);
     }
 
     const validationError = this.validateGpuIndexString(gpuIdStr, node);
@@ -1142,14 +1173,14 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     let output = header;
     const visibleGPUs = node.gpus.filter((g) => !this.hasGPUFallenOffBus(g));
     visibleGPUs.forEach((gpu, idx) => {
-      if (gpu.allocatedJobId) {
+      if (gpu.allocatedJobId || gpu.faultPins?.memoryUsed) {
         const fb = Math.round(gpu.memoryUsed);
         if (showMem) {
-          output += `    ${idx}      ${12345 + idx}     C  ${String(fb).padStart(5)}   python\n`;
+          output += `    ${idx}      ${12345 + gpu.id}     C  ${String(fb).padStart(5)}   python\n`;
         } else {
           const sm = Math.round(gpu.utilization);
           const mem = Math.round((gpu.memoryUsed / gpu.memoryTotal) * 100);
-          output += `    ${idx}      ${12345 + idx}     C    ${String(sm).padStart(3)}    ${String(mem).padStart(3)}     0     0  ${String(fb).padStart(5)}   python\n`;
+          output += `    ${idx}      ${12345 + gpu.id}     C    ${String(sm).padStart(3)}    ${String(mem).padStart(3)}     0     0  ${String(fb).padStart(5)}   python\n`;
         }
       } else {
         if (showMem) {
@@ -1542,8 +1573,23 @@ export class NvidiaSmiSimulator extends BaseSimulator {
       "        ID   ID                                                   Usage      ";
     output += "|" + padCol(procCols2, TOTAL_WIDTH - 2) + "|\n";
     output += "|" + "=".repeat(TOTAL_WIDTH - 2) + "|\n";
-    const noProc = "  No running processes found";
-    output += "|" + padCol(noProc, TOTAL_WIDTH - 2) + "|\n";
+    const processes = gpus.filter(
+      (g) => g.allocatedJobId || g.faultPins?.memoryUsed,
+    );
+    if (!processes.length)
+      output +=
+        "|" + padCol("  No running processes found", TOTAL_WIDTH - 2) + "|\n";
+    for (const gpu of processes) {
+      const row =
+        "    " +
+        gpu.id +
+        "   N/A  N/A      " +
+        (12345 + gpu.id) +
+        "      C   python                   " +
+        String(Math.round(gpu.memoryUsed)).padStart(8) +
+        "MiB";
+      output += "|" + padCol(row, TOTAL_WIDTH - 2) + "|\n";
+    }
     output += TOP_BORDER + "\n";
 
     // Add warning if some GPUs are not visible due to XID errors

@@ -265,7 +265,7 @@ describe("applyFaultsToContext", () => {
 
     // Context should be mutated
     expect(context.getGPU("dgx-00", 0)?.activeFaultHeatWatts).toBe(
-      getRatedTDP("H100-SXM") * heatWattsFraction(95),
+      getRatedTDP("H100-SXM") * heatWattsFraction(93.5),
     );
     expect(context.getGPU("dgx-00", 1)?.xidErrors).toHaveLength(1);
 

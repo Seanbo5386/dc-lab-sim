@@ -634,7 +634,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["mlxcables"],
+        expectedCommands: ["mst start", "mlxcables"],
         hasQuiz: false,
       },
       {
@@ -711,7 +711,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-6",
         type: "command",
-        expectedCommands: ["mlxcables"],
+        expectedCommands: ["mst start", "mlxcables"],
         hasQuiz: false,
       },
       {
@@ -1373,7 +1373,9 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-6",
         type: "command",
-        expectedCommands: ["dcgmi dmon -e 203,204"],
+        expectedCommands: [
+          "nvidia-smi --query-gpu=memory.used,memory.free --format=csv -i 0",
+        ],
         hasQuiz: false,
       },
       {
@@ -1393,7 +1395,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-9",
         type: "command",
-        expectedCommands: ["docker container prune -f"],
+        expectedCommands: ["docker stop orphan-gpu-0"],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
@@ -1588,7 +1590,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-7",
         type: "command",
-        expectedCommands: ["mlxconfig -d /dev/mst/mt4129_pciconf0 q"],
+        expectedCommands: ["mlxconfig -d /dev/mst/mt4123_pciconf0 q"],
         hasQuiz: false,
       },
       {
@@ -1702,7 +1704,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["sbatch --gres=gpu:1"],
+        expectedCommands: ['sbatch --gres=gpu:1 --wrap="nvidia-smi -L"'],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
@@ -1754,26 +1756,30 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-2",
         type: "command",
-        expectedCommands: ["docker pull nvcr.io/nvidia/pytorch"],
+        expectedCommands: ["docker pull nvcr.io/nvidia/pytorch:24.01-py3"],
         hasQuiz: false,
       },
       {
         id: "step-3",
         type: "command",
-        expectedCommands: ["docker run --rm --gpus all"],
+        expectedCommands: [
+          "docker run --rm --gpus all nvcr.io/nvidia/pytorch:24.01-py3 nvidia-smi -L",
+        ],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
       {
         id: "step-4",
         type: "command",
-        expectedCommands: ["enroot import"],
+        expectedCommands: [
+          "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3",
+        ],
         hasQuiz: false,
       },
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["enroot create"],
+        expectedCommands: ["enroot create --name pytorch pytorch.sqsh"],
         hasQuiz: false,
       },
       {
@@ -1786,7 +1792,9 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-7",
         type: "command",
-        expectedCommands: ["srun --container-image"],
+        expectedCommands: [
+          "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi",
+        ],
         hasQuiz: false,
       },
       {
@@ -1935,7 +1943,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-1",
         type: "command",
-        expectedCommands: ["cat HPL.dat"],
+        expectedCommands: ["cat /root/HPL.dat"],
         hasQuiz: true,
         quizCorrectIndex: 2,
       },
@@ -2405,10 +2413,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-2",
         type: "command",
-        expectedCommands: [
-          "mlxconfig -d /dev/mst/mt4129_pciconf0 q",
-          "mlxconfig",
-        ],
+        expectedCommands: ["mlxconfig -d /dev/mst/mt4123_pciconf0 q"],
         hasQuiz: false,
       },
       {
@@ -2541,10 +2546,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-4",
         type: "command",
-        expectedCommands: [
-          'sbatch --gres=gpu:1 --wrap="nvidia-smi -L"',
-          "sbatch",
-        ],
+        expectedCommands: ['sbatch --gres=gpu:1 --wrap="nvidia-smi -L"'],
         hasQuiz: false,
       },
       {
@@ -2587,7 +2589,6 @@ export const ALL_MISSIONS: Mission[] = [
         type: "command",
         expectedCommands: [
           "docker run --rm --gpus all nvidia/cuda:12.2.0-base nvidia-smi -L",
-          "docker run --rm --gpus all",
         ],
         hasQuiz: false,
       },
@@ -2603,17 +2604,13 @@ export const ALL_MISSIONS: Mission[] = [
         type: "command",
         expectedCommands: [
           "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3",
-          "enroot import",
         ],
         hasQuiz: false,
       },
       {
         id: "step-4",
         type: "command",
-        expectedCommands: [
-          "enroot create --name pytorch pytorch.sqsh",
-          "enroot create",
-        ],
+        expectedCommands: ["enroot create --name pytorch pytorch.sqsh"],
         hasQuiz: false,
       },
       {
@@ -2627,7 +2624,6 @@ export const ALL_MISSIONS: Mission[] = [
         type: "command",
         expectedCommands: [
           "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi",
-          "srun --container-image",
         ],
         hasQuiz: true,
         quizCorrectIndex: 1,
@@ -2674,7 +2670,6 @@ export const ALL_MISSIONS: Mission[] = [
         type: "command",
         expectedCommands: [
           "mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1",
-          "mpirun",
         ],
         hasQuiz: true,
         quizCorrectIndex: 1,

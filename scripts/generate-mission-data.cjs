@@ -48,7 +48,10 @@ function toMissionStep(step) {
 
   // Mirror narrativeAdapter.ts: observe steps with observeCommand
   // prepend it to expectedCommands (the user must type it)
-  let expectedCommands = step.expectedCommands || [];
+  // Browser fixtures launch with the default DGX-A100 architecture.
+  let expectedCommands = (step.expectedCommands || []).map((cmd) =>
+    cmd.replace("{{HCA_DEVICE}}", "/dev/mst/mt4123_pciconf0"),
+  );
   if (type === "observe" && step.observeCommand) {
     expectedCommands = [step.observeCommand, ...expectedCommands];
   }

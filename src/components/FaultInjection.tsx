@@ -4,7 +4,11 @@ import {
   resolveEffectiveCluster,
   resolveEffectiveMutator,
 } from "@/utils/effectiveState";
-import { getRatedTDP } from "@/simulation/clusterPhysicsEngine";
+import {
+  getRatedTDP,
+  heatWattsFraction,
+  clampFaultTargetTemp,
+} from "@/simulation/clusterPhysicsEngine";
 import { MetricsSimulator, injectHCAFault } from "@/utils/metricsSimulator";
 import type { DGXNode } from "@/types/hardware";
 import { useFaultToastStore } from "@/store/faultToastStore";
@@ -347,16 +351,11 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
         break;
       }
       case "thermal-alert": {
-        // Severe, node-wide cooling-deficit fault — heat term at 100% of
-        // each GPU's RATED TDP saturates the effective ratio, pushing
-        // temperature to the physical ceiling regardless of current load
-        // (persists until "power-cycle" remediation clears it, matching
-        // real node-wide-overheat behavior instead of a one-shot
-        // temperature snap that self-erased within seconds). Uses
-        // getRatedTDP, not gpu.powerLimit — see Task 2's formula note.
         node.gpus.forEach((gpu) => {
           mutator.updateGPU(selectedNode, gpu.id, {
-            activeFaultHeatWatts: getRatedTDP(gpu.name) * 1.0,
+            activeFaultHeatWatts:
+              getRatedTDP(gpu.name) *
+              heatWattsFraction(clampFaultTargetTemp(95, gpu.name)),
             healthStatus: "Warning",
           });
         });
@@ -457,6 +456,7 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
           rxErrors: 0,
         })),
         activeFaultHeatWatts: 0,
+        faultPins: undefined,
         temperature: 65,
         powerDraw: gpu.powerLimit * 0.3,
         utilization: 5,
@@ -1193,7 +1193,8 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
               <div>
                 <div className="font-medium text-orange-400">Thermal Alert</div>
                 <div className="text-xs text-gray-400">
-                  All GPUs climb to max temp, hold until remediated
+                  All GPUs overheat and throttle. Heavy load can cause shutdown
+                  (XID 79). Power-cycle the node to recover.
                 </div>
               </div>
             </button>

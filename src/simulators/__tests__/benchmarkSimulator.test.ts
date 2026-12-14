@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { createCustomCluster } from "@/utils/clusterFactory";
 import { BenchmarkSimulator } from "../benchmarkSimulator";
 import { parse } from "@/utils/commandParser";
 import type { CommandContext } from "@/types/commands";
@@ -863,7 +864,7 @@ describe("BenchmarkSimulator", () => {
 
     it("mpirun all_reduce_perf (handleAllReducePerf path): busbw = algbw * ring factor, not double-scaled", () => {
       const result = simulator.execute(
-        parse("mpirun -np 8 ./all_reduce_perf -b 128M -e 128M -g 8"),
+        parse("mpirun -np 8 ./all_reduce_perf -b 128M -e 128M -g 1"),
         context,
       );
       expect(result.exitCode).toBe(0);
@@ -903,32 +904,53 @@ describe("BenchmarkSimulator", () => {
       expect(result.output).toContain("Avg bus bandwidth    : 0.00");
     });
 
-    it("shipped scenario command 'mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1' produces finite 0.00 rows", () => {
-      // Exact expectedCommand from narrativeScenarios.json -- -g 1 hits
-      // handleAllReducePerf's ngpus=1 ring-factor divide-by-zero path.
-      const { context: ctx } = buildContextWithGpu({}, "DGX-H100", 8);
-      const result = simulator.execute(
-        parse("mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1"),
-        ctx,
+    it("models all 64 ranks in the shipped MPI scenario, including remote IB faults", () => {
+      const cluster = createCustomCluster(8, "DGX-H100");
+      const run = () =>
+        simulator.execute(
+          parse("mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1"),
+          { ...context, cluster },
+        );
+      const bandwidth = () =>
+        Number(run().output.match(/Avg bus bandwidth\s*:\s*([\d.]+)/)?.[1]);
+      expect(run().output).toContain("totalGpus 64");
+      const healthy = bandwidth();
+      expect(healthy).toBeGreaterThan(0);
+      const remote = cluster.nodes[7];
+      remote.hcas[0].ports[0].state = "Down";
+      expect(bandwidth()).toBeLessThan(healthy);
+      remote.hcas.forEach((h) => h.ports.forEach((p) => (p.state = "Down")));
+      expect(run().exitCode).toBe(1);
+    });
+    it.each([
+      "nccl-test -b 0",
+      "all_reduce_perf -b 0",
+      "all_reduce_perf -b 1G -g 8",
+      "all_reduce_perf -f 1",
+      "hpl --nodes 0",
+      "hpl --burn-in --iterations 0",
+      "nccl-test --burn-in --iterations 0",
+      "mpirun -np abc ./xhpl",
+    ])("rejects %s", (cmd) => {
+      const result = simulator.execute(parse(cmd), context);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.output).not.toMatch(/Infinity|NaN/);
+    });
+    it.each(["hpl", "hpl --burn-in", "gpu-burn 30", "all_reduce_perf"])(
+      "fails %s on a halted GPU",
+      (cmd) => {
+        const { context } = buildContextWithGpu({ clocksSM: 0 });
+        expect(simulator.execute(parse(cmd), context).exitCode).not.toBe(0);
+      },
+    );
+    it("honors nccl-tests threads, iterations, step factor and validation", () => {
+      const { output } = simulator.execute(
+        parse("all_reduce_perf -b 8 -e 128 -f 4 -n 10 -w 3 -c 0 -t 2 -g 2"),
+        context,
       );
-      expect(result.exitCode).toBe(0);
-      expect(result.output).not.toContain("Infinity");
-      expect(result.output).not.toContain("NaN");
-      // Every data row reports 0.00 algbw and 0.00 busbw
-      const rows = result.output
-        .split("\n")
-        .filter((l) => /^\s*\d+\s+\d+\s+float\s+sum/.test(l));
-      expect(rows.length).toBeGreaterThan(0);
-      for (const row of rows) {
-        const nums = row.trim().split(/\s+/);
-        // columns: size count type redop root time algbw busbw #wrong ...
-        expect(nums[6]).toBe("0.00"); // algbw
-        expect(nums[7]).toBe("0.00"); // busbw
-      }
-      expect(result.output).toContain("Avg bus bandwidth    : 0.0000");
-      expect(result.output).toContain(
-        "mpirun: all 64 process(es) completed successfully",
-      );
+      expect(output).toContain("nNodes 1 nGpus 4 totalGpus 4");
+      expect(output).toContain("warmup iters: 3 iters: 10 validation: 0");
+      expect(output.match(/^\s*\d+\s+\d+\s+float/gm)).toHaveLength(3);
     });
   });
 
@@ -1032,19 +1054,10 @@ describe("BenchmarkSimulator", () => {
       expect(degradedTime).toBeGreaterThan(healthyTime);
     });
 
-    // NOTE: all_reduce_perf's handler (handleAllReducePerf) has no "nodes"
-    // flag at all -- it always calls calculateNCCLBandwidthMultiNode with a
-    // hardcoded numNodes=1, so "all_reduce_perf ... --nodes 4" (as the PHYS-6
-    // plan draft assumed) would silently stay on the single-node branch and
-    // never touch the NIC-ceiling code path this test is meant to lock in.
-    // "nccl-test" (-> handleRegularTest) is the command that actually
-    // supports -n/--nodes and reaches the numNodes > 1 branch (see the
-    // PHYS-5 regression describe block above, which uses the same command
-    // for its single-node ceiling check).
     it("multi-node busbw never exceeds the architecture's real NIC ceiling (already-correct behavior, now locked in)", () => {
       const result = simulator.execute(
-        parse("nccl-test -b 128M -e 128M -g 8 -n 4"),
-        context,
+        parse("nccl-test -b 128M -e 128M -g 8 --nodes 4"),
+        { ...context, cluster: createCustomCluster(4, "DGX-H100") },
       );
       expect(result.exitCode).toBe(0);
       // DGX-H100: interNodeBandwidthGBs 50 * hcaCount 8 = 400 GB/s ceiling
@@ -1059,6 +1072,9 @@ describe("BenchmarkSimulator", () => {
   });
 
   describe("mpirun Tests", () => {
+    beforeEach(() => {
+      context.cluster = createCustomCluster(8, "DGX-H100");
+    });
     it("should error when no executable is specified", () => {
       const parsed = parse("mpirun");
       const result = simulator.execute(parsed, context);

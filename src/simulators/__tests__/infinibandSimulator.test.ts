@@ -1243,12 +1243,10 @@ describe("InfiniBandSimulator", () => {
       expect(result.output).toContain("CA 'mlx5_1'");
     });
 
-    it("ibstat <unknown-device> falls back to showing every HCA rather than silently printing nothing", () => {
-      const result = simulator.executeIbstat(parse("ibstat mlx5_99"), context);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toContain("CA 'mlx5_0'");
-      expect(result.output).toContain("CA 'mlx5_1'");
+    it("rejects an unknown ibstat device", () => {
+      expect(
+        simulator.executeIbstat(parse("ibstat mlx5_99"), context).exitCode,
+      ).toBe(1);
     });
 
     it("ibv_devinfo -d <device> shows only the named HCA", () => {
@@ -1439,14 +1437,14 @@ describe("InfiniBandSimulator", () => {
       expect(result.output).toContain("# Port counters: Lid 101 port 1");
     });
 
-    it("perfquery -C <unknown-ca> falls back to the first HCA", () => {
-      const result = simulator.executePerfquery(
-        parse("perfquery -C mlx5_99"),
-        context,
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.output).toContain("# Port counters: Lid 101 port 1");
+    it("rejects an unknown local CA and selects a positional destination", () => {
+      expect(
+        simulator.executePerfquery(parse("perfquery -C mlx5_99"), context)
+          .exitCode,
+      ).toBe(1);
+      expect(
+        simulator.executePerfquery(parse("perfquery 101 1"), context).output,
+      ).toContain("Lid 101 port 1");
     });
   });
 
@@ -1726,8 +1724,10 @@ describe("InfiniBandSimulator", () => {
 
     it("ibping <lid> reports the target as unreachable for a LID with no matching switch/port anywhere in the fabric", () => {
       const result = simulator.executeIbping(parse("ibping 9999"), context);
-
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).toBe(1);
+      expect(
+        simulator.executeIbping(parse("ibping"), context).output,
+      ).toContain("Pong");
       expect(result.output.toLowerCase()).toMatch(
         /unreachable|no route|not found/,
       );

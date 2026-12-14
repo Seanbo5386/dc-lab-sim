@@ -260,7 +260,6 @@ function App() {
 
   const handleBeginExam = (mode?: string) => {
     setExamMode(mode);
-    setCurrentView("simulator");
     setShowExamWorkspace(true);
   };
 
@@ -464,6 +463,7 @@ function App() {
         {showExamWorkspace && (
           <ExamWorkspace
             mode={examMode}
+            onReviewLabs={() => setCurrentView("labs")}
             onClose={() => {
               setShowExamWorkspace(false);
               setExamMode(undefined);

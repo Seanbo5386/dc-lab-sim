@@ -59,24 +59,37 @@ const mockLStore = {
 vi.mock("@/store/simulationStore", () => ({
   useSimulationStore: Object.assign(
     vi.fn(() => mockSimStore),
-    { getState: () => mockSimStore, subscribe: vi.fn(() => vi.fn()) },
+    {
+      getState: () => mockSimStore,
+      setState: vi.fn(),
+      subscribe: vi.fn(() => vi.fn()),
+    },
   ),
 }));
 
 vi.mock("@/store/learningProgressStore", () => ({
   useLearningProgressStore: Object.assign(
     vi.fn(() => mockLpStore),
-    { getState: () => mockLpStore, subscribe: vi.fn(() => vi.fn()) },
+    {
+      getState: () => mockLpStore,
+      setState: vi.fn(),
+      subscribe: vi.fn(() => vi.fn()),
+    },
   ),
 }));
 
 vi.mock("@/store/learningStore", () => ({
   useLearningStore: Object.assign(
     vi.fn(() => mockLStore),
-    { getState: () => mockLStore, subscribe: vi.fn(() => vi.fn()) },
+    {
+      getState: () => mockLStore,
+      setState: vi.fn(),
+      subscribe: vi.fn(() => vi.fn()),
+    },
   ),
 }));
 
+import { useSimulationStore } from "@/store/simulationStore";
 import { useCloudSync } from "../useCloudSync";
 
 describe("useCloudSync", () => {
@@ -85,6 +98,56 @@ describe("useCloudSync", () => {
     mockIsAuthenticated.mockResolvedValue(false);
     mockFetchCloudProgress.mockResolvedValue(null);
     mockSaveCloudProgress.mockResolvedValue(undefined);
+  });
+
+  it("syncs progress during continuous ticks without scheduling writes for metrics alone", async () => {
+    vi.useFakeTimers();
+    try {
+      mockIsAuthenticated.mockResolvedValue(true);
+      const { unmount } = renderHook(() => useCloudSync());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const notify = vi.mocked(useSimulationStore.subscribe).mock.calls[0][0];
+      const prev = useSimulationStore.getState();
+      mockSaveCloudProgress.mockClear();
+      await act(async () => {
+        for (let i = 0; i < 6; i++) {
+          notify({ ...prev, cluster: { ...prev.cluster } }, prev);
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+      });
+      expect(mockSaveCloudProgress).not.toHaveBeenCalled();
+      notify({ ...prev, completedScenarios: ["mission"] }, prev);
+      await act(async () => {
+        for (let i = 0; i < 6; i++) {
+          notify({ ...prev, cluster: { ...prev.cluster } }, prev);
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+      });
+      expect(mockSaveCloudProgress).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pulls merged missions into the simulation store", async () => {
+    mockIsAuthenticated.mockResolvedValue(true);
+    mockFetchCloudProgress.mockResolvedValue({});
+    const simulationData = {
+      scenarioProgress: {},
+      completedScenarios: ["other-device"],
+    };
+    mockMergeLocalAndCloud.mockReturnValue({
+      simulationData,
+      learningProgress: {},
+      learningData: {},
+    });
+    renderHook(() => useCloudSync());
+    await waitFor(() =>
+      expect(useSimulationStore.setState).toHaveBeenCalledWith(simulationData),
+    );
   });
 
   it("starts with idle sync status and not logged in", () => {

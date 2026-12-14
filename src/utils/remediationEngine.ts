@@ -1,3 +1,4 @@
+import { getThermalThresholds } from "@/simulation/clusterPhysicsEngine";
 import type { GPU, DGXNode } from "@/types/hardware";
 
 export type RemediationAction =
@@ -77,6 +78,18 @@ interface FaultProfile {
   healthyUpdates: (gpu: GPU) => Partial<GPU>;
 }
 
+function restartGPU(gpu: GPU): Partial<GPU> {
+  return {
+    activeFaultHeatWatts: 0,
+    faultPins: undefined,
+    temperature: Math.min(
+      gpu.temperature,
+      getThermalThresholds(gpu.name).maxOp,
+    ),
+    healthStatus: "OK",
+  };
+}
+
 const PROFILES: Record<FaultKind, FaultProfile> = {
   xid: {
     resolvedBy: ["gpu-reset"],
@@ -107,6 +120,7 @@ const PROFILES: Record<FaultKind, FaultProfile> = {
     escalateFrom: [],
     escalateHint: "",
     healthyUpdates: (gpu) => ({
+      faultPins: gpu.faultPins && { ...gpu.faultPins, powerDraw: undefined },
       powerDraw: Math.round(gpu.powerLimit * 0.3),
       healthStatus: "OK",
     }),
@@ -133,9 +147,7 @@ const PROFILES: Record<FaultKind, FaultProfile> = {
       "GPU is off the bus — power-cycle the node: ipmitool chassis power cycle",
     healthyUpdates: (gpu) => ({
       xidErrors: [],
-      // A GPU that fell off the PCIe bus reports its NVLinks down; a successful
-      // power-cycle brings them back. (Off-bus never changes temperature, so we
-      // leave it alone rather than forcing an arbitrary value.)
+      ...restartGPU(gpu),
       nvlinks: gpu.nvlinks.map((l) => ({
         ...l,
         status: "Active" as const,
@@ -150,7 +162,7 @@ const PROFILES: Record<FaultKind, FaultProfile> = {
     escalateFrom: ["set-power-limit"],
     escalateHint:
       "Node-wide overheat — power-cycle the node: ipmitool chassis power cycle",
-    healthyUpdates: () => ({ activeFaultHeatWatts: 0, healthStatus: "OK" }),
+    healthyUpdates: restartGPU,
   },
   rma: {
     resolvedBy: ["rma"],

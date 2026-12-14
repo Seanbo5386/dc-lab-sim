@@ -281,7 +281,10 @@ export class CommandDefinitionRegistry {
    * true = takes a value, false = boolean flag.
    * Returns undefined if command not found.
    */
-  getFlagSchema(command: string): Map<string, boolean> | undefined {
+  getFlagSchema(
+    command: string,
+    subcommand?: string,
+  ): Map<string, boolean> | undefined {
     const def = this.getDefinitionSync(command);
     if (!def) return undefined;
 
@@ -291,11 +294,7 @@ export class CommandDefinitionRegistry {
     // global -c/--compute-mode= takes a value, while the unrelated vgpu
     // subcommand's -c/--capabilities is boolean — without this guard,
     // whichever is processed last wins regardless of correctness).
-    // Subcommand-vs-subcommand collisions are NOT protected here: several
-    // commands (e.g. dcgmi, which defines -c six times across subcommands
-    // with mixed value-taking/boolean semantics) rely on the original
-    // last-write-wins order among subcommands for their real, working
-    // flag bindings, so that ordering must be preserved exactly.
+    // Reapply the selected subcommand last to disambiguate shared short flags.
     const globalKeys = new Set<string>();
 
     const processOptions = (options: CommandOption[], isGlobal: boolean) => {
@@ -331,6 +330,9 @@ export class CommandDefinitionRegistry {
       }
     }
 
+    const active =
+      subcommand && def.subcommands?.find((sub) => sub.name === subcommand);
+    if (active && active.options) processOptions(active.options, false);
     return schema.size > 0 ? schema : undefined;
   }
 

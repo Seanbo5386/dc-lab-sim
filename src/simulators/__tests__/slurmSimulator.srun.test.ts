@@ -240,6 +240,32 @@ describe("SlurmSimulator srun executable resolution with the registry loaded", (
     await simulator["initializeDefinitionRegistry"]();
   });
 
+  it("honors per-node GRES and leaves executable flags alone", () => {
+    expect(
+      simulator.executeSrun(parse("srun --gres=gpu:8 nvidia-smi -L"), context)
+        .output,
+    ).toContain("Allocated 8 GPU(s)");
+    expect(
+      simulator.executeSrun(parse("srun --gres=gpu:16 nvidia-smi"), context)
+        .exitCode,
+    ).toBe(1);
+    expect(
+      simulator.executeSrun(
+        parse("srun --gres=gpu:1 --container-image=ubuntu nvidia-smi"),
+        context,
+      ).output,
+    ).toContain("Container ready");
+    expect(
+      simulator.executeSbatch(
+        parse('sbatch --gres=gpu:1 --wrap="nvidia-smi -L"'),
+        context,
+      ).exitCode,
+    ).toBe(0);
+    expect(simulator.executeSinfo(parse("sinfo -Nel"), context).exitCode).toBe(
+      0,
+    );
+  });
+
   it("still reports the allocation for the shipped 'srun --gres=gpu:1 nvidia-smi' scenario command", () => {
     const result = simulator.executeSrun(
       parse("srun --gres=gpu:1 nvidia-smi"),

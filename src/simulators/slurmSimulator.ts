@@ -209,7 +209,13 @@ export class SlurmSimulator extends BaseSimulator {
 
   // sinfo - Show partition and node information
   executeSinfo(parsed: ParsedCommand, context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw, "sinfo");
+    parsed = this.parseWithSchema(
+      parsed.raw.replace(
+        /(^|\s)-([Nel]{2,})(?=\s|$)/g,
+        (_, prefix, flags: string) => prefix + "-" + flags.split("").join(" -"),
+      ),
+      "sinfo",
+    );
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       return (
@@ -1075,11 +1081,17 @@ export class SlurmSimulator extends BaseSimulator {
     const flagError = this.validateFlagsWithRegistry(parsed, "sbatch");
     if (flagError) return flagError;
 
-    if (parsed.positionalArgs.length === 0 && parsed.subcommands.length === 0) {
+    const wrapped = this.getFlagString(parsed, ["wrap"]);
+    if (
+      !wrapped &&
+      parsed.positionalArgs.length === 0 &&
+      parsed.subcommands.length === 0
+    ) {
       return this.createError("Error: Batch script not specified");
     }
 
-    const scriptPath = parsed.positionalArgs[0] || parsed.subcommands[0];
+    const scriptPath =
+      wrapped || parsed.positionalArgs[0] || parsed.subcommands[0];
     const jobId = this.nextJobId++;
 
     // Parse all job options
@@ -1098,21 +1110,18 @@ export class SlurmSimulator extends BaseSimulator {
     const dependency = this.getFlagString(parsed, ["d", "dependency"]);
     const arraySpec = this.getFlagString(parsed, ["array"]);
 
-    // Parse GPU count from gres or gpus flag
-    const gresValue = this.getFlagString(parsed, ["gres"]);
-    let gpuCount = 0;
-    if (gresValue && gresValue.includes("gpu")) {
-      // Handle formats: gpu:4, gpu:h100:4, gpu:h100:8(S:0-1)
-      const match = gresValue.match(/gpu(?::[a-z0-9]+)?:(\d+)/i);
-      if (match) gpuCount = parseInt(match[1]);
+    const gpuCount = this.gpuRequest(parsed, nodesCount, ntasks);
+    if (!gpuCount) return this.createError("Invalid GPU request");
+
+    if (
+      this.resolveAllNodes(context).filter(
+        (n) => n.gpus.length >= Math.ceil(gpuCount / nodesCount),
+      ).length < nodesCount
+    ) {
+      return this.createError(
+        "sbatch: error: Requested node configuration is not available",
+      );
     }
-    const gpusFlagValue = this.getFlagNumber(parsed, ["gpus"], 0);
-    const gpusPerNode = this.getFlagNumber(parsed, ["gpus-per-node"], 0);
-    const gpusPerTask = this.getFlagNumber(parsed, ["gpus-per-task"], 0);
-    if (gpusFlagValue > 0) gpuCount = gpusFlagValue;
-    if (gpusPerNode > 0) gpuCount = gpusPerNode * nodesCount;
-    if (gpusPerTask > 0) gpuCount = gpusPerTask * ntasks;
-    if (gpuCount === 0) gpuCount = 1; // Default to 1 GPU
 
     // Validate dependency if specified
     let dependencyValid = true;
@@ -1205,22 +1214,25 @@ export class SlurmSimulator extends BaseSimulator {
         const currentJob = this.jobs.find((j) => j.jobId === jobId);
         if (!currentJob || currentJob.state !== "PENDING") return;
 
-        const cluster = this.resolveCluster(context);
-        if (!cluster?.nodes) return;
-        const nodes = cluster.nodes;
-        const availableNode = nodes.find((n) => n.slurmState === "idle");
-
-        if (availableNode) {
+        const selected = this.selectNodes(context, nodesCount, gpuCount);
+        if (selected.length) {
           currentJob.state = "RUNNING";
-          currentJob.nodelist = availableNode.id;
+          currentJob.nodelist = selected.map((node) => node.id).join(",");
           currentJob.startTime = new Date();
           currentJob.reasonPending = undefined;
 
           // Allocate GPUs with utilization update (cross-tool sync via StateMutator)
           const mutator = this.resolveMutator(context);
-          const gpuIds = availableNode.gpus.slice(0, gpuCount).map((g) => g.id);
-          mutator.allocateGPUsForJob(availableNode.id, gpuIds, jobId, 85);
-          mutator.setSlurmState(availableNode.id, "alloc");
+          selected.forEach((node, index) => {
+            const count =
+              Math.floor(gpuCount / nodesCount) +
+              (index < gpuCount % nodesCount ? 1 : 0);
+            const gpuIds = this.freeGPUs(node)
+              .slice(0, count)
+              .map((g) => g.id);
+            mutator.allocateGPUsForJob(node.id, gpuIds, jobId, 85);
+            mutator.setSlurmState(node.id, "alloc");
+          });
         } else {
           currentJob.reasonPending = "Resources";
         }
@@ -1236,7 +1248,56 @@ export class SlurmSimulator extends BaseSimulator {
     return this.createSuccess(output);
   }
 
-  // srun - Run job interactively
+  private freeGPUs(node: DGXNode) {
+    return node.gpus.filter(
+      (g) =>
+        g.allocatedJobId === undefined &&
+        !g.xidErrors?.some((x) => x.code === 79),
+    );
+  }
+
+  private selectNodes(
+    context: CommandContext,
+    count: number,
+    gpus: number,
+  ): DGXNode[] {
+    const selected = this.resolveAllNodes(context)
+      .filter(
+        (n) =>
+          n.slurmState === "idle" &&
+          this.freeGPUs(n).length >= Math.ceil(gpus / count),
+      )
+      .slice(0, count);
+    return selected.length === count ? selected : [];
+  }
+
+  private gpuRequest(
+    parsed: ParsedCommand,
+    nodes: number,
+    tasks: number,
+  ): number {
+    if (
+      !Number.isSafeInteger(nodes) ||
+      nodes < 1 ||
+      !Number.isSafeInteger(tasks) ||
+      tasks < 1
+    )
+      return 0;
+    const gres = this.getFlagString(parsed, ["gres"]);
+    const match = gres.match(/^gpu(?::[a-z0-9_-]+)?:(\d+)$/i);
+    if (parsed.flags.has("gres") && !match) return 0;
+    let count = match ? Number(match[1]) * nodes : 1;
+    for (const [flag, multiplier] of [
+      ["gpus", 1],
+      ["gpus-per-node", nodes],
+      ["gpus-per-task", tasks],
+    ] as const) {
+      if (parsed.flags.has(flag))
+        count = Number(this.getFlagString(parsed, [flag])) * multiplier;
+    }
+    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+  }
+
   executeSrun(parsed: ParsedCommand, context: CommandContext): CommandResult {
     parsed = this.parseWithSchema(parsed.raw, "srun");
     // Handle --help or bare "help" argument
@@ -1259,36 +1320,15 @@ export class SlurmSimulator extends BaseSimulator {
     const flagError = this.validateFlagsWithRegistry(parsed, "srun");
     if (flagError) return flagError;
 
-    // Mirror sbatch's GPU-count precedence: --gpus, then --gpus-per-node
-    // (scaled by -N/--nodes), then --gpus-per-task (scaled by -n/--ntasks).
     const nodesRequested = this.getFlagNumber(parsed, ["N", "nodes"], 1);
     const ntasks = this.getFlagNumber(parsed, ["n", "ntasks"], 1);
-    const gpusFlagValue = this.getFlagNumber(parsed, ["gpus"], 0);
-    const gpusPerNode = this.getFlagNumber(parsed, ["gpus-per-node"], 0);
-    const gpusPerTask = this.getFlagNumber(parsed, ["gpus-per-task"], 0);
-    let gpuCount = 1;
-    if (gpusFlagValue > 0) gpuCount = gpusFlagValue;
-    if (gpusPerNode > 0) gpuCount = gpusPerNode * nodesRequested;
-    if (gpusPerTask > 0) gpuCount = gpusPerTask * ntasks;
+    const gpuCount = this.gpuRequest(parsed, nodesRequested, ntasks);
+    if (!gpuCount) return this.createError("srun: error: Invalid GPU request");
     const containerImage = this.getFlagString(parsed, ["container-image"]);
 
-    const nodes = this.resolveAllNodes(context);
-    let chosenNodes: DGXNode[];
-    if (nodesRequested <= 1) {
-      const availableNode = nodes.find(
-        (n) => n.slurmState === "idle" && n.gpus.length >= gpuCount,
-      );
-      chosenNodes = availableNode ? [availableNode] : [];
-    } else {
-      const idleNodes = nodes
-        .filter((n) => n.slurmState === "idle")
-        .slice(0, nodesRequested);
-      const combinedGpus = idleNodes.reduce((sum, n) => sum + n.gpus.length, 0);
-      chosenNodes =
-        idleNodes.length >= nodesRequested && combinedGpus >= gpuCount
-          ? idleNodes
-          : [];
-    }
+    if (parsed.flags.has("container-image") && !containerImage)
+      return this.createError("srun: error: Missing container image");
+    const chosenNodes = this.selectNodes(context, nodesRequested, gpuCount);
 
     if (chosenNodes.length === 0) {
       return {
@@ -1326,7 +1366,7 @@ export class SlurmSimulator extends BaseSimulator {
       } else {
         output += `Allocated ${gpuCount} GPU(s) from ${firstNode.id}\n`;
       }
-      output += `GPU 0: ${firstNode.gpus[0].name}\n`;
+      output += `GPU 0: ${this.freeGPUs(firstNode)[0].name}\n`;
     } else if (command) {
       output += `\nExecuting: ${command}\n`;
       output += `Job completed successfully\n`;
@@ -1409,7 +1449,11 @@ export class SlurmSimulator extends BaseSimulator {
       // Deallocate GPUs (cross-tool sync via StateMutator)
       const mutator = this.resolveMutator(context);
       mutator.deallocateGPUsForJob(job.jobId);
-      mutator.setSlurmState(job.nodelist, "idle");
+      const assigned = job.nodelist.split(",");
+      for (const node of this.resolveAllNodes(context)) {
+        if (assigned.includes(node.id) && node.slurmState === "alloc")
+          mutator.setSlurmState(node.id, "idle");
+      }
     }
 
     this.jobs.splice(jobIdx, 1);

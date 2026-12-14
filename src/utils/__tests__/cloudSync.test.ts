@@ -47,9 +47,9 @@ describe("cloudSync", () => {
   });
 
   describe("fetchCloudProgress", () => {
-    it("returns null when no userId in session", async () => {
+    it("refuses to sync without a user ID", async () => {
       mockFetchAuthSession.mockResolvedValue({ tokens: {} });
-      expect(await fetchCloudProgress()).toBeNull();
+      await expect(fetchCloudProgress()).rejects.toThrow();
     });
 
     it("returns null when no record exists", async () => {
@@ -81,19 +81,33 @@ describe("cloudSync", () => {
       });
     });
 
-    it("returns null on fetch error without throwing", async () => {
+    it("distinguishes a failed read from a missing profile", async () => {
       mockFetchAuthSession.mockRejectedValue(new Error("Network"));
-      expect(await fetchCloudProgress()).toBeNull();
+      await expect(fetchCloudProgress()).rejects.toThrow("Network");
     });
   });
 
   describe("saveCloudProgress", () => {
+    it("does not overwrite after a failed read or report a failed write as synced", async () => {
+      mockFetchAuthSession.mockResolvedValue({
+        tokens: { idToken: { payload: { sub: "user-123" } } },
+      });
+      const failure = { errors: [{ message: "offline" }], data: null };
+      mockGet.mockResolvedValue(failure);
+      await expect(fetchCloudProgress()).rejects.toThrow();
+      await expect(saveCloudProgress({}, {}, {})).rejects.toThrow();
+      expect(mockUpdate).not.toHaveBeenCalled();
+      expect(mockCreate).not.toHaveBeenCalled();
+      mockGet.mockResolvedValue({ data: { id: "user-123" } });
+      mockUpdate.mockResolvedValue(failure);
+      await expect(saveCloudProgress({}, {}, {})).rejects.toThrow();
+    });
     it("updates existing record", async () => {
       mockFetchAuthSession.mockResolvedValue({
         tokens: { idToken: { payload: { sub: "user-123" } } },
       });
       mockGet.mockResolvedValue({ data: { id: "user-123" } });
-      mockUpdate.mockResolvedValue({});
+      mockUpdate.mockResolvedValue({ data: { id: "user-123" } });
 
       await saveCloudProgress({ a: 1 }, { b: 2 }, { c: 3 });
       expect(mockUpdate).toHaveBeenCalled();
@@ -105,7 +119,7 @@ describe("cloudSync", () => {
         tokens: { idToken: { payload: { sub: "user-123" } } },
       });
       mockGet.mockResolvedValue({ data: null });
-      mockCreate.mockResolvedValue({});
+      mockCreate.mockResolvedValue({ data: { id: "user-123" } });
 
       await saveCloudProgress({ a: 1 }, { b: 2 }, { c: 3 });
       expect(mockCreate).toHaveBeenCalled();

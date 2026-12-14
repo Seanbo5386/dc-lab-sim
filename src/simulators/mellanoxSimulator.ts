@@ -282,9 +282,9 @@ export class MellanoxSimulator extends BaseSimulator {
 
     // Set configuration
     if (command === "s" || command === "set") {
-      const config = parsed.positionalArgs[0];
+      const config = [...parsed.subcommands, ...parsed.positionalArgs][1];
 
-      if (!config) {
+      if (!config || !/^[^=]+=.+$/.test(config)) {
         return this.createError("Error: Configuration not specified");
       }
 

@@ -571,14 +571,16 @@ export abstract class BaseSimulator {
     cmdLine: string,
     commandName?: string,
   ): ParsedCommand {
-    if (!this.definitionRegistry) {
-      return parse(cmdLine);
-    }
-
-    const schema = this.definitionRegistry.getFlagSchema(
-      commandName || this.getMetadata().name,
+    const name = commandName || this.getMetadata().name;
+    const schema = this.definitionRegistry?.getFlagSchema(name);
+    if (name === "srun") return parse(cmdLine, schema, true);
+    if (!this.definitionRegistry) return parse(cmdLine);
+    const parsed = parse(cmdLine, schema);
+    if (!schema || !parsed.subcommands.length) return parsed;
+    return parse(
+      cmdLine,
+      this.definitionRegistry.getFlagSchema(name, parsed.subcommands[0]),
     );
-    return parse(cmdLine, schema);
   }
 
   /**

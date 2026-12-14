@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-1.7.0-blue?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
-![Tests](https://img.shields.io/badge/tests-4172_unit_|_483_E2E-brightgreen?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-4450_unit_|_495_E2E-brightgreen?style=for-the-badge)
 ![NVIDIA](https://img.shields.io/badge/NVIDIA-76B900?style=for-the-badge&logo=nvidia&logoColor=white)
 ![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)
@@ -44,7 +44,7 @@ The NCP-AII certification exam tests hands-on datacenter skills — but most peo
 | **Architectures** | DGX A100, H100, H200, B200, GB200, VR200 (switchable from dashboard)                      |
 | **Learning**      | 3-tier progression (Guided > Choice > Realistic) with SM-2 spaced repetition              |
 | **Cloud Sync**    | Optional sign-in to save progress across devices (AWS Cognito)                            |
-| **Tests**         | 4,172 unit + 483 E2E tests (474 passed / 9 skipped), 0 TypeScript errors, 0 lint warnings |
+| **Tests**         | 4,450 unit tests and 495 browser cases across three Playwright profiles |
 
 ---
 
@@ -95,7 +95,7 @@ Switch architectures from the dashboard dropdown. Everything adapts — GPU spec
 ### Exam Dashboard
 
 - **199 questions** weighted by the NCP-AII blueprint across all 5 domains
-- **5 exam modes**: Full Practice (90 min), Quick Quiz, Gauntlet, Weak Area Focus, Review Mistakes
+- **Four exam modes** include Full Practice (90 min), Quick Quiz, Weak Area Focus and Review Mistakes
 - **Tool Selection Quizzes**: 65 "which tool do you use?" questions (10 per session)
 - **Deep Mastery Quizzes**: 175 questions on flags, output interpretation, and edge cases (25 per session)
 - Readiness score, domain performance heatmap, and full exam history
@@ -351,13 +351,13 @@ aws dynamodb scan --table-name Feedback-<your-stack-id> --region us-east-1
 
 ```bash
 npm run test           # Watch mode
-npm run test:run       # Single run (4,172 unit tests)
+npm run test:run       # Single run (4,450 unit tests)
 npm run test:coverage  # With coverage report
 npm run lint           # ESLint (0 errors, 0 warnings)
-npx playwright test    # 483 E2E tests, 3 viewports (474 passed / 9 skipped, 0 failed)
+npx playwright test    # 495 browser cases across 3 profiles
 ```
 
-CI/CD via GitHub Actions runs lint, tests, and production build on every push; the full desktop-1920 suite (161 tests) runs on every push to dev/main — 141 pass + 20 skip on Linux CI, where the win32-only visual baselines self-skip.
+GitHub Actions runs lint, type checks, coverage, a production build and the desktop Playwright suite on pushes and pull requests to dev and main. Visual baselines run locally on Windows.
 
 ---
 
@@ -382,10 +382,10 @@ CI/CD via GitHub Actions runs lint, tests, and production build on every push; t
 src/
 ├── components/       # 80 React components
 ├── simulators/       # 20 command simulators + BaseSimulator
-├── cli/              # Data-driven CLI framework (229 JSON definitions)
+├── cli/              # Data-driven CLI framework (215 CLI definitions)
 ├── data/             # Scenarios, exam questions, hardware specs
 ├── store/            # Zustand stores + sandbox context
-├── utils/            # 41 utility modules
+├── utils/            # 42 utility modules
 ├── types/            # TypeScript definitions
 └── App.tsx           # 5-tab layout (Simulator, Labs, Exams, Docs, About)
 ```
@@ -402,6 +402,14 @@ src/
 - [x] Benchmarks that degrade with real hardware state (downed NVLinks, throttled clocks, capped power) on corrected NCCL and HPL math
 - [x] Per-HCA InfiniBand identities (mlx5_N, unique GUIDs/LIDs), device- and LID-aware fabric tools, and an ib-port-error fault type
 - [x] Slurm state and output truthfulness: down nodes in sinfo, compressed hostlists, DRAIN semantics with required Reason, resource-checked srun
+- [x] Multi-node Slurm batch allocation and cancellation, with checks for unavailable GPUs
+- [x] Mission faults survive simulation ticks and expose consistent evidence across commands
+- [x] DCGM health watches are isolated by scenario and group
+- [x] Timed exam submission, mistake review, weak-area selection and keyboard navigation
+- [x] Progress saves during continuous metric updates and cloud sync merges user progress without copying live hardware
+
+### Completed (v1.6.1)
+
 - [x] Terminal input hardening: echo strips ANSI/control sequences; pipe chains reject empty segments and unknown filter stages; a malformed pipeline is rejected before any command runs (no side effects)
 - [x] Command parser treats a negative number after a value flag as that flag's value (`nvidia-smi -i -5`)
 - [x] Persisted-state hardening: corrupted/future-version localStorage clusters are rebuilt on rehydrate; architecture switching blocked during an active scenario

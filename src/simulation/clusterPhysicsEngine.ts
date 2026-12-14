@@ -51,6 +51,11 @@ export function heatWattsFraction(targetTempC: number): number {
   );
 }
 
+/** Leave room for idle jitter and rounding while preserving load-induced shutdown. */
+export function clampFaultTargetTemp(target: number, name: string) {
+  return Math.min(target, getThermalThresholds(name).shutdown - 1.5);
+}
+
 export function getThermalThresholds(gpuName: string): {
   shutdown: number;
   slowdown: number;
@@ -255,9 +260,12 @@ export class ClusterPhysicsEngine {
     // shown wattage exceed or bypass the limit itself).
     const loadTargetPower = isHalted
       ? 0
-      : gpu.powerLimit *
-        (IDLE_POWER_FLOOR + (gpu.utilization / 100) * (1 - IDLE_POWER_FLOOR));
+      : (gpu.faultPins?.powerDraw ??
+        gpu.powerLimit *
+          (IDLE_POWER_FLOOR +
+            (gpu.utilization / 100) * (1 - IDLE_POWER_FLOOR)));
     const targetPower = loadTargetPower + faultHeat;
+    // A pinned power reading and cooling fault can describe the same event.
 
     // gpu.powerDraw (this tick's input) already has LAST tick's throttle
     // factor baked in (see updated.powerDraw below) — smoothing directly
@@ -295,7 +303,17 @@ export class ClusterPhysicsEngine {
     // genuinely produces fewer watts relative to the FIXED reference, so
     // capping power measurably cools.
     const ratedTDP = getRatedTDP(gpu.name);
-    const loadRatio = Math.min(newPowerDraw / ratedTDP, 1);
+    const thermalPower =
+      gpu.faultPins?.powerDraw !== undefined && faultHeat && !isHalted
+        ? Math.min(
+            newPowerDraw,
+            faultHeat +
+              gpu.powerLimit *
+                (IDLE_POWER_FLOOR +
+                  (gpu.utilization / 100) * (1 - IDLE_POWER_FLOOR)),
+          )
+        : newPowerDraw;
+    const loadRatio = Math.min(thermalPower / ratedTDP, 1);
     const faultRatio = faultHeat / ratedTDP;
     // The target must be able to sit ABOVE this architecture's shutdown
     // threshold, otherwise a saturating fault can never cross it: temperature
@@ -328,7 +346,7 @@ export class ClusterPhysicsEngine {
         value: newTemp,
       });
     }
-    if (prevTemp < thresholds.shutdown && newTemp >= thresholds.shutdown) {
+    if (!isHalted && newTemp >= thresholds.shutdown) {
       this.thresholdEvents.push({
         type: "thermal-critical",
         gpuId: gpu.id,

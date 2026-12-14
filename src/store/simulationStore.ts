@@ -388,6 +388,7 @@ export const useSimulationStore = create<SimulationState>()(
                 gpu.powerDraw = gpu.powerLimit * 0.15;
                 gpu.temperature = 35 + Math.random() * 10;
                 gpu.allocatedJobId = undefined;
+                if (gpu.faultPins) delete gpu.faultPins.utilization;
               }
             }
           }

@@ -123,6 +123,12 @@
       "example": "srun --gpus-per-task=1 -n 8 ./cuda_app"
     },
     {
+      "long": "--container-image",
+      "description": "Run the command in a Pyxis container image.",
+      "arguments": "<image>",
+      "example": "srun --container-image=ubuntu:22.04 hostname"
+    },
+    {
       "long": "--gres",
       "description": "Specifies a comma-delimited list of generic consumable resources required per node. Common gres types include gpu, mps, and shard.",
       "arguments": "list",

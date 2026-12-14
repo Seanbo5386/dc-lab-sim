@@ -1,6 +1,7 @@
 import type { GPU, InfiniBandHCA } from "@/types/hardware";
 import {
   ClusterPhysicsEngine,
+  clampFaultTargetTemp,
   AMBIENT_TEMP,
   NORMAL_FULL_LOAD_TEMP,
   THERMAL_CEILING,
@@ -51,7 +52,7 @@ export class MetricsSimulator {
 
     this.isRunning = true;
     this.intervalId = window.setInterval(() => {
-      updateCallback((data) => this.updateMetrics(data));
+      updateCallback((data) => this.tick(data));
     }, interval);
   }
 
@@ -76,7 +77,7 @@ export class MetricsSimulator {
     this.isRunning = false;
   }
 
-  private updateMetrics(data: MetricsTickInput): MetricsUpdate {
+  tick(data: MetricsTickInput): MetricsUpdate {
     return {
       gpus: this.updateGpuMetrics(data.gpus),
       hcas: this.updateHcaMetrics(data.hcas, data.slurmState),
@@ -125,23 +126,27 @@ export class MetricsSimulator {
         gpu.utilization > ACTIVE_UTILIZATION_THRESHOLD;
 
       // Utilization: stable under load, near-zero when idle
-      const newUtilization = isActive
-        ? Math.max(
-            5,
-            Math.min(100, gpu.utilization + (Math.random() - 0.5) * 1.0),
-          )
-        : Math.random() * 2;
+      const newUtilization =
+        gpu.faultPins?.utilization ??
+        (isActive
+          ? Math.max(
+              5,
+              Math.min(100, gpu.utilization + (Math.random() - 0.5) * 1.0),
+            )
+          : Math.random() * 2);
 
       // Memory: static per job allocation, driver overhead when idle
-      const newMemoryUsed = isActive
-        ? Math.max(
-            0,
-            Math.min(
-              gpu.memoryTotal,
-              gpu.memoryUsed + (Math.random() - 0.5) * 20,
-            ),
-          )
-        : 50 + Math.random() * 150;
+      const newMemoryUsed =
+        gpu.faultPins?.memoryUsed ??
+        (isActive
+          ? Math.max(
+              0,
+              Math.min(
+                gpu.memoryTotal,
+                gpu.memoryUsed + (Math.random() - 0.5) * 20,
+              ),
+            )
+          : 50 + Math.random() * 150);
 
       // ECC errors: only accumulate under load, at realistic rates
       const eccSingleBitIncrement = isActive && Math.random() < 0.00005 ? 1 : 0;
@@ -184,10 +189,13 @@ export class MetricsSimulator {
     }[pattern];
 
     return gpus.map((gpu) => {
-      const utilization = Math.max(
-        0,
-        Math.min(100, utilizationTarget + (Math.random() - 0.5) * 10),
-      );
+      if (gpu.xidErrors.some((x) => x.code === 79)) return gpu;
+      const utilization =
+        gpu.faultPins?.utilization ??
+        Math.max(
+          0,
+          Math.min(100, utilizationTarget + (Math.random() - 0.5) * 10),
+        );
       const memoryUsed =
         pattern === "idle"
           ? gpu.memoryTotal * 0.01
@@ -209,17 +217,17 @@ export class MetricsSimulator {
       const ratedTDP = getRatedTDP(gpu.name);
       const loadRatio = Math.min(targetPower / ratedTDP, 1);
       const faultRatio = (gpu.activeFaultHeatWatts ?? 0) / ratedTDP;
-      const targetTemp = Math.min(
+      const targetTemp = clampFaultTargetTemp(
         AMBIENT_TEMP +
           loadRatio * (NORMAL_FULL_LOAD_TEMP - AMBIENT_TEMP) +
           faultRatio * (THERMAL_CEILING - AMBIENT_TEMP),
-        THERMAL_CEILING,
+        gpu.name,
       );
 
       return {
         ...gpu,
         utilization: Math.round(utilization * 10) / 10,
-        memoryUsed: Math.round(memoryUsed),
+        memoryUsed: gpu.faultPins?.memoryUsed ?? Math.round(memoryUsed),
         powerDraw: Math.round(targetPower * 10) / 10,
         temperature: Math.round(targetTemp * 10) / 10,
       };
@@ -312,6 +320,7 @@ export class MetricsSimulator {
       case "power":
         return {
           ...gpu,
+          faultPins: { ...gpu.faultPins, powerDraw: gpu.powerLimit * 0.95 },
           powerDraw: gpu.powerLimit * 0.95,
           healthStatus: "Warning",
         };

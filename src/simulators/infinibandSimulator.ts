@@ -77,9 +77,7 @@ export class InfiniBandSimulator extends BaseSimulator {
   /**
    * Resolve which of a node's HCAs a command should operate on, based on a
    * device-name argument (the RDMA device name, e.g. "mlx5_0" -- hca.caType
-   * after the Task 1 identity fix). Falls back to every HCA on the node
-   * (today's unconditional behavior) if no argument was given or it doesn't
-   * match any HCA -- never silently prints nothing (SIM-13/LIVE-9).
+   * on this node). Only a missing argument selects every device.
    */
   private resolveHCA(
     node: DGXNode,
@@ -87,7 +85,7 @@ export class InfiniBandSimulator extends BaseSimulator {
   ): InfiniBandHCA[] {
     if (!deviceArg) return node.hcas;
     const match = node.hcas.find((h) => h.caType === deviceArg);
-    return match ? [match] : node.hcas;
+    return match ? [match] : [];
   }
 
   /**
@@ -104,7 +102,7 @@ export class InfiniBandSimulator extends BaseSimulator {
    * ibstat - Display HCA status
    */
   executeIbstat(parsed: ParsedCommand, context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "ibstat");
     if (this.hasAnyFlag(parsed, ["help", "h"])) {
       return this.getHelpFromRegistry("ibstat", parsed) || this.handleHelp();
     }
@@ -123,6 +121,7 @@ export class InfiniBandSimulator extends BaseSimulator {
     }
 
     const hcas = this.resolveHCA(node, this.getPositionalDeviceArg(parsed));
+    if (!hcas.length) return this.createError("Unknown InfiniBand device");
     let output = "";
     hcas.forEach((hca, idx) => {
       if (idx > 0) output += "\n";
@@ -313,17 +312,30 @@ Options:
       return this.createError("Error: No HCA found");
     }
 
-    // -C/--Ca selects the local HCA, -P/--Port the port on it (SIM-13);
-    // both fall back to the first HCA/port, matching real perfquery defaults.
+    // -C/-P select the local adapter. Positional LID and port select
+    // the remote counters, even if they belong to another node.
     const caArg = this.getFlagString(parsed, ["C", "Ca"]);
-    const hca = this.resolveHCA(node, caArg || undefined)[0] ?? node.hcas[0];
-    const portArg = this.getFlagNumber(
+    const hca = this.resolveHCA(node, caArg || undefined)[0];
+    if (!hca) return this.createError("Unknown InfiniBand device: " + caArg);
+    const localPort = this.getFlagNumber(
       parsed,
       ["P", "Port"],
       hca.ports[0]?.portNumber ?? 1,
     );
+    const local = hca.ports.find((p) => p.portNumber === localPort);
+    if (!local) return this.createError("Unknown local port");
+    const [lid, number] = [...parsed.subcommands, ...parsed.positionalArgs];
     const port =
-      hca.ports.find((p) => p.portNumber === portArg) ?? hca.ports[0];
+      lid === undefined
+        ? local
+        : this.resolveAllNodes(context)
+            .flatMap((n) => n.hcas.flatMap((h) => h.ports))
+            .find(
+              (p) =>
+                p.lid === Number(lid) &&
+                (number === undefined || p.portNumber === Number(number)),
+            );
+    if (!port) return this.createError("Unknown destination LID or port");
 
     // Real, persistent counters (PHYS-7) -- advance under load via
     // MetricsSimulator.updateHcaMetrics, so running perfquery twice on a
@@ -598,6 +610,7 @@ Options:
 
     const verbose = this.hasAnyFlag(parsed, ["v", "verbose"]);
     const hcas = this.resolveHCA(node, this.getPositionalDeviceArg(parsed));
+    if (!hcas.length) return this.createError("Unknown InfiniBand device");
     let output = "";
 
     hcas.forEach((hca) => {
@@ -771,8 +784,9 @@ Options:
     // somewhere in the fabric (spine/leaf switch LIDs plus every HCA
     // port LID across the cluster) instead of echoing it back
     // unconditionally (SIM-13).
-    const targetLid = parsed.positionalArgs[0] || "1";
-    const targetLidNum = parseInt(targetLid, 10);
+    const targetLid =
+      this.getPositionalDeviceArg(parsed) ?? String(node.hcas[0].ports[0]?.lid);
+    const targetLidNum = Number(targetLid);
 
     const nodes = this.resolveAllNodes(context);
     const { spineSwitches, leafSwitches } = deriveFabricTopology(nodes);
@@ -783,7 +797,7 @@ Options:
     ]);
 
     if (!allKnownLids.has(targetLidNum)) {
-      return this.createSuccess(
+      return this.createError(
         `Pinging lid ${targetLid}...\n\nFAILED: unreachable/no route to lid ${targetLid}\n`,
       );
     }
@@ -1169,6 +1183,7 @@ Options:
     // always lists every device regardless.
     const deviceArg = this.getFlagString(parsed, ["d", "ib-dev"]);
     const hcas = this.resolveHCA(node, deviceArg || undefined);
+    if (!hcas.length) return this.createError("Unknown InfiniBand device");
 
     const lines: string[] = [];
     for (const [idx, hca] of hcas.entries()) {
@@ -1220,6 +1235,7 @@ Options:
     }
 
     const hcas = this.resolveHCA(node, this.getPositionalDeviceArg(parsed));
+    if (!hcas.length) return this.createError("Unknown InfiniBand device");
 
     const lines: string[] = [
       "DEV     PORT  INDEX  GID                                      IPv4            VER   DEV",
@@ -1267,6 +1283,8 @@ Options:
       .filter((token) => token !== "show")[0]
       ?.split("/")[0];
 
+    if (deviceArg && !this.resolveHCA(node, deviceArg).length)
+      return this.createError("Unknown RDMA device");
     if (subcommand === "dev" || subcommand === "device") {
       const lines: string[] = [];
       for (const hca of this.resolveHCA(node, deviceArg)) {

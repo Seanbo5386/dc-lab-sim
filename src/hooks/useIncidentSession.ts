@@ -58,7 +58,7 @@ export interface ReviewData {
  * IncidentComposer produces: { faultType: "xid-48", nodeId, gpuId }
  * applyFaultsToContext expects: { nodeId, gpuId, type, severity, parameters? }
  */
-function mapIncidentFault(fault: {
+export function mapIncidentFault(fault: {
   faultType: string;
   nodeId: string;
   gpuId: number;

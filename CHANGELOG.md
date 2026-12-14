@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.7.0] - 2026-12-13
+
+### Changed
+
+- Missions use the same thermal and power model as the sandbox. GPU memory pressure, stalled jobs and power faults stay visible while you investigate.
+- GPU queries respect device selection. InfiniBand tools distinguish adapters and ports. NCCL accounts for MPI ranks and degraded links, and benchmarks report unavailable GPUs.
+- Slurm checks per-node GPU capacity and allocates and releases GPUs across the requested nodes.
+- DCGM health watches are scoped to the current simulator context and group. Thanks to BlackMetalz for the health command fixes in #92.
+- The Memory Mystery now lets you trace and stop a running container and verify that its GPU allocation was released.
+- The dashboard saves progress even during continuous updates. Cloud sync merges learning records without sending live hardware snapshots.
+- JetBrains Mono ships with the app so the interface can render consistently when external fonts are unavailable.
+
+### Fixed
+
+- Review Mistakes shows the questions you most recently got wrong or tells you there is nothing to review yet
+- Timed exams submit themselves when the clock reaches zero, and leaving an exam with answers asks first
+- Weak Area Focus now uses your own exam history to pick the domains where you score below 70%
+- Exam attempts are now timestamped, and history merged from another device through cloud sync is kept in the order the exams were taken
+- Dialogs no longer pull keyboard focus back to their first button while the simulation is running
+- The step-complete message in missions no longer claims to move to the next step by itself
+
+### Removed
+
+- Removed the incomplete Exam Gauntlet because it recorded failed attempts even when learners finished its tasks.
+
+Releases 1.1.0 through 1.6.1 are documented in the in-app changelog (About tab).
+
 ## [1.0.0] - 2026-02-17
 
 ### Official Release

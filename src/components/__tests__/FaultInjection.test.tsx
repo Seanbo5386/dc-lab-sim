@@ -483,7 +483,7 @@ describe("FaultInjection", () => {
         screen.getByText("XID 79 - GPU fallen off bus"),
       ).toBeInTheDocument();
       expect(
-        screen.getByText(/All GPUs climb to max temp/),
+        screen.getByText(/All GPUs overheat and throttle/),
       ).toBeInTheDocument();
       expect(
         screen.getByText(/Uncorrectable - GPU replacement needed/),
@@ -1068,7 +1068,7 @@ describe("FaultInjection", () => {
       for (const call of mockUpdateGPU.mock.calls) {
         expect(call[0]).toBe("dgx-00");
         const updates = call[2];
-        expect(updates.activeFaultHeatWatts).toBe(400);
+        expect(updates.activeFaultHeatWatts).toBeCloseTo(203.88, 2);
         expect(updates.healthStatus).toBe("Warning");
       }
     });
