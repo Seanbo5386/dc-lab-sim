@@ -321,12 +321,15 @@ export class IpmitoolSimulator extends BaseSimulator {
    */
   private getSensorType(sensor: BMCSensor): string {
     switch (sensor.unit) {
+      case "°C":
       case "degrees C":
         return "Temperature";
+      case "W":
       case "Watts":
         return "Power";
       case "RPM":
         return "Fan";
+      case "V":
       case "Volts":
         return "Voltage";
       default:

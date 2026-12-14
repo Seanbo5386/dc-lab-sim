@@ -13,6 +13,28 @@ import type { ParsedCommand } from "@/utils/commandParser";
 import type { GPU, DGXNode } from "@/types/hardware";
 import { getHardwareSpecs } from "@/data/hardwareSpecs";
 import type { SystemType } from "@/data/hardwareSpecs";
+import {
+  getClockRatio,
+  getPowerCapRatio,
+  getNvlinkHealthRatio,
+} from "@/simulation/clusterPhysicsEngine";
+
+function unavailable(gpu: GPU) {
+  return gpu.xidErrors?.some((x) => x.code === 79) || gpu.clocksSM === 0;
+}
+
+// A collective is limited by the participant with the fewest working rails.
+function fabricRatio(nodes: DGXNode[]) {
+  if (nodes.length < 2) return 1;
+  return Math.min(
+    ...nodes.map((node) => {
+      const ports = node.hcas.flatMap((h) => h.ports);
+      return ports.length
+        ? ports.filter((p) => p.state === "Active").length / ports.length
+        : 1;
+    }),
+  );
+}
 
 const ncclBaselineBandwidthGBs: Record<SystemType, number> = {
   "DGX-A100": 240,
@@ -21,15 +43,6 @@ const ncclBaselineBandwidthGBs: Record<SystemType, number> = {
   "DGX-B200": 760,
   "DGX-GB200": 760,
   "DGX-VR200": 1520,
-};
-
-const hplBaselineTflops: Record<SystemType, number> = {
-  "DGX-A100": 135,
-  "DGX-H100": 240,
-  "DGX-H200": 240,
-  "DGX-B200": 312,
-  "DGX-GB200": 312,
-  "DGX-VR200": 500,
 };
 
 export class BenchmarkSimulator extends BaseSimulator {
@@ -111,13 +124,11 @@ export class BenchmarkSimulator extends BaseSimulator {
           takesValue: true,
         },
         {
-          short: "n",
           long: "nodes",
           description: "Number of nodes (default: 1)",
           takesValue: true,
         },
         {
-          short: "t",
           long: "operation",
           description:
             "Operation: all_reduce, all_gather, reduce_scatter, broadcast (default: all_reduce)",
@@ -145,52 +156,48 @@ export class BenchmarkSimulator extends BaseSimulator {
         },
       ],
       examples: [
-        "nccl-test -t all_reduce -b 8M -e 128M -g 8",
-        "nccl-test -t all_reduce -g 8 -n 2",
+        "nccl-test --operation all_reduce -b 8M -e 128M -g 8",
+        "nccl-test --operation all_reduce -g 8 --nodes 2",
         "nccl-test --burn-in --iterations 1000",
-        "nccl-test -t all_gather -g 8 -n 4 -b 1G -e 8G",
+        "nccl-test --operation all_gather -g 8 --nodes 4 -b 1G -e 8G",
       ],
     });
 
-    this.registerCommand(
-      "all_reduce_perf",
-      this.handleAllReducePerf.bind(this),
-      {
-        name: "all_reduce_perf",
-        description: "NCCL all-reduce performance benchmark",
-        usage: "all_reduce_perf [-b minbytes] [-e maxbytes] [-g ngpus]",
-        flags: [
-          {
-            short: "b",
-            long: "minbytes",
-            description: "Minimum message size (default: 8B)",
-            takesValue: true,
-          },
-          {
-            short: "e",
-            long: "maxbytes",
-            description: "Maximum message size (default: 128MB)",
-            takesValue: true,
-          },
-          {
-            short: "g",
-            long: "ngpus",
-            description: "Number of GPUs per node (default: 8)",
-            takesValue: true,
-          },
-          {
-            short: "f",
-            long: "stepfactor",
-            description: "Step factor for message sizes (default: 2)",
-            takesValue: true,
-          },
-        ],
-        examples: [
-          "all_reduce_perf -b 8 -e 128M",
-          "all_reduce_perf -b 8 -e 128M -g 8",
-        ],
-      },
-    );
+    this.registerCommand("all_reduce_perf", this.handleRegularTest.bind(this), {
+      name: "all_reduce_perf",
+      description: "NCCL all-reduce performance benchmark",
+      usage: "all_reduce_perf [-b minbytes] [-e maxbytes] [-g ngpus]",
+      flags: [
+        {
+          short: "b",
+          long: "minbytes",
+          description: "Minimum message size (default: 8B)",
+          takesValue: true,
+        },
+        {
+          short: "e",
+          long: "maxbytes",
+          description: "Maximum message size (default: 128MB)",
+          takesValue: true,
+        },
+        {
+          short: "g",
+          long: "ngpus",
+          description: "Number of GPUs per node (default: 8)",
+          takesValue: true,
+        },
+        {
+          short: "f",
+          long: "stepfactor",
+          description: "Step factor for message sizes (default: 2)",
+          takesValue: true,
+        },
+      ],
+      examples: [
+        "all_reduce_perf -b 8 -e 128M",
+        "all_reduce_perf -b 8 -e 128M -g 8",
+      ],
+    });
 
     this.registerCommand("mpirun", this.handleMpirun.bind(this), {
       name: "mpirun",
@@ -288,9 +295,7 @@ export class BenchmarkSimulator extends BaseSimulator {
       this.registerCommand(
         name,
         (p: ParsedCommand, c: CommandContext) => {
-          if (!p.flags.has("t") && !p.flags.has("operation")) {
-            p.flags.set("t", operation);
-          }
+          p.flags.set("operation", operation);
           return this.handleRegularTest(p, c);
         },
         {
@@ -395,6 +400,16 @@ export class BenchmarkSimulator extends BaseSimulator {
         : String(100000 * Math.sqrt(totalGPUs)),
     );
 
+    if (
+      ![nodes, gpusPerNode, problemSize].every(
+        (n) => Number.isSafeInteger(n) && n > 0,
+      ) ||
+      nodes > this.resolveAllNodes(context).length ||
+      gpusPerNode > 8 ||
+      !Number.isFinite(problemSize ** 3)
+    )
+      return this.createError("Invalid HPL problem size or GPU count");
+
     // Simulate HPL execution
     const node = this.getNode(context);
     if (!node) {
@@ -407,8 +422,38 @@ export class BenchmarkSimulator extends BaseSimulator {
 
     const theoreticalPeak = tflopsPerGPU * totalGPUs;
 
-    // Efficiency: 85-92% is realistic for well-tuned HPL
-    const efficiency = 0.85 + Math.random() * 0.07;
+    // A cluster-wide job runs at the pace of its worst-performing GPU
+    // (the pedagogically important "detect the sick node" behavior --
+    // PHYS-6): take the minimum degradation ratio across every GPU
+    // actually involved in the run, not an average.
+    //
+    // For a single-node run (the default), the involved node is the node
+    // the user is actually ON (`node`, resolved from context.currentNode)
+    // -- a positional slice of the cluster array always started at node
+    // index 0 regardless of where the user was, so running hpl on a sick
+    // dgx-03 reported dgx-00's healthy numbers. Multi-node runs keep the
+    // documented first-N-nodes simplification.
+    const involvedNodes =
+      nodes === 1 ? [node] : this.resolveAllNodes(context).slice(0, nodes);
+    const gpusInvolved = involvedNodes.flatMap((n) =>
+      n.gpus.slice(0, gpusPerNode),
+    );
+    if (gpusInvolved.some(unavailable))
+      return this.createError("HPL failed: participating GPU is offline");
+    const computeRatio =
+      gpusInvolved.length === 0
+        ? 1
+        : Math.min(
+            ...gpusInvolved.map((gpu) =>
+              Math.min(getClockRatio(gpu), getPowerCapRatio(gpu)),
+            ),
+          );
+
+    // Efficiency: 85-92% is realistic for a well-tuned, healthy HPL run;
+    // degraded hardware (throttled clocks, a capped power limit) scales
+    // this down further, making the low-efficiency warning branch below
+    // genuinely reachable instead of dead code.
+    const efficiency = (0.85 + Math.random() * 0.07) * computeRatio;
     const achievedTFLOPS = theoreticalPeak * efficiency;
 
     // Execution time estimate (scales with problem size^3 and inversely with FLOPS)
@@ -467,10 +512,14 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     context: CommandContext,
   ): CommandResult {
     const iterationsStr = parsed.flags.get("iterations");
-    const iterations = parseInt(
-      typeof iterationsStr === "string" ? iterationsStr : "100",
-      10,
-    );
+    const iterations = Number(iterationsStr ?? "100");
+    if (
+      !Number.isSafeInteger(iterations) ||
+      iterations < 1 ||
+      iterations > 10000 ||
+      iterationsStr === true
+    )
+      return this.createError("Iterations must be between 1 and 10000");
     const problemSizeStr =
       parsed.flags.get("N") || parsed.flags.get("problem-size");
     const problemSize =
@@ -491,12 +540,28 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     output += `Each iteration takes approximately 2-3 minutes\n\n`;
 
     // Simulate burn-in iterations
-    const baseline =
-      hplBaselineTflops[node.systemType as SystemType] ??
-      hplBaselineTflops["DGX-A100"];
+    // Same source of truth as the non-burn-in HPL path (handleHPL) and
+    // the same degradation ratios -- previously this read a second,
+    // independent, hand-maintained table that disagreed with
+    // hardwareSpecs.gpu.fp64Tflops and never reflected live GPU state
+    // (PHYS-13).
+    if (node.gpus.some(unavailable))
+      return this.createError(
+        "HPL burn-in failed: participating GPU is offline",
+      );
+    const burnInSpecs = getHardwareSpecs(node.systemType || "DGX-A100");
+    const computeRatio =
+      node.gpus.length === 0
+        ? 1
+        : Math.min(
+            ...node.gpus.map((gpu) =>
+              Math.min(getClockRatio(gpu), getPowerCapRatio(gpu)),
+            ),
+          );
+    const baseline = burnInSpecs.gpu.fp64Tflops * node.gpus.length;
     const tflopsValues: number[] = [];
     for (let i = 1; i <= Math.min(5, iterations); i++) {
-      const gflops = baseline * (0.9 + Math.random() * 0.1);
+      const gflops = baseline * (0.9 + Math.random() * 0.1) * computeRatio;
       tflopsValues.push(gflops);
       output += `Iteration ${i}/${iterations}: ${gflops.toFixed(2)} TFLOPS\n`;
     }
@@ -505,7 +570,9 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       output += `... (${iterations - 5} more iterations)\n`;
       // Generate additional TFLOPS values for statistics
       for (let i = 6; i <= iterations; i++) {
-        tflopsValues.push(baseline * (0.9 + Math.random() * 0.1));
+        tflopsValues.push(
+          baseline * (0.9 + Math.random() * 0.1) * computeRatio,
+        );
       }
     }
 
@@ -553,8 +620,23 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     const minBytesStr = parsed.flags.get("minbytes") || parsed.flags.get("b");
     const maxBytesStr = parsed.flags.get("maxbytes") || parsed.flags.get("e");
     const ngpusStr = parsed.flags.get("ngpus") || parsed.flags.get("g");
-    const nodesStr = parsed.flags.get("nodes") || parsed.flags.get("n");
-    const operationStr = parsed.flags.get("operation") || parsed.flags.get("t");
+    const nodesStr = parsed.flags.get("nodes");
+    const operationStr = parsed.flags.get("operation");
+    const perf = parsed.baseCommand === "all_reduce_perf";
+    const option = (short: string, long: string, fallback: number) => {
+      const val = parsed.flags.get(short) ?? parsed.flags.get(long);
+      return val === undefined
+        ? fallback
+        : typeof val === "string"
+          ? Number(val)
+          : NaN;
+    };
+    const threads = option("t", "nthreads", 1);
+    const iterations = option("n", "iters", 20);
+    const warmup = option("w", "warmup_iters", 5);
+    const check = option("c", "check", 1);
+    const factor = option("f", "stepfactor", 2);
+    const processes = option("np", "np", 1);
 
     // Validate GPU count
     if (ngpusStr !== undefined) {
@@ -600,8 +682,43 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     const maxBytes = this.parseSize(
       typeof maxBytesStr === "string" ? maxBytesStr : "134217728",
     ); // 128MB
-    const ngpus = parseInt(typeof ngpusStr === "string" ? ngpusStr : "8");
-    const numNodes = parseInt(typeof nodesStr === "string" ? nodesStr : "1");
+    const perThread = Number(ngpusStr ?? (perf ? 1 : 8));
+    const perProcess = perThread * threads;
+    const ranks = perProcess * processes;
+    const numNodes =
+      nodesStr !== undefined ? Number(nodesStr) : Math.ceil(ranks / 8);
+    const ngpus = nodesStr !== undefined ? perProcess : Math.min(8, ranks);
+    if (
+      ![
+        minBytes,
+        maxBytes,
+        perThread,
+        numNodes,
+        threads,
+        iterations,
+        warmup,
+        check,
+        factor,
+        processes,
+        ranks,
+      ].every(Number.isSafeInteger) ||
+      minBytes < 1 ||
+      maxBytes < minBytes ||
+      factor < 2 ||
+      iterations < 1 ||
+      warmup < 0 ||
+      check < 0 ||
+      threads < 1 ||
+      processes < 1 ||
+      perThread < 1 ||
+      perProcess > 8 ||
+      numNodes < 1 ||
+      numNodes > this.resolveAllNodes(context).length
+    ) {
+      return this.createError(
+        "Invalid NCCL message range, step factor, iteration count or GPU allocation",
+      );
+    }
     const operation =
       typeof operationStr === "string" ? operationStr : "all_reduce";
 
@@ -610,22 +727,41 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       return this.createError("No node selected");
     }
 
-    const allNodes = this.resolveAllNodes(context);
-    const totalGPUs = ngpus * numNodes;
+    const allNodes =
+      numNodes === 1
+        ? [node]
+        : this.resolveAllNodes(context).slice(0, numNodes);
+    const totalGPUs = nodesStr !== undefined ? ngpus * numNodes : ranks;
+    const linkRatio = fabricRatio(allNodes);
+    if (linkRatio === 0)
+      return this.createError(
+        "NCCL failed: no active InfiniBand path on a participating node",
+      );
+    const participants = allNodes.flatMap((n, i) =>
+      n.gpus.slice(0, Math.min(ngpus, totalGPUs - i * ngpus)),
+    );
+    if (participants.some(unavailable))
+      return this.createError("NCCL failed: participating GPU is offline");
     const isMultiNode = numNodes > 1;
+    // A single-rank "collective" has nothing to communicate: the ring
+    // factor for all_reduce/all_gather/reduce_scatter is 0 when
+    // totalGPUs === 1, and dividing by it printed literal "Infinity".
+    // Real nccl-tests still prints a row per message size for a
+    // degenerate 1-rank run -- just with 0.00 bandwidths.
+    const singleRank = totalGPUs <= 1;
 
     // Generate test results for different message sizes
     const sizes: number[] = [];
     let size = minBytes;
     while (size <= maxBytes) {
       sizes.push(size);
-      size *= 2;
+      size *= factor;
     }
 
     let output = `# nccl-tests: ${operation}\n`;
     output += `#\n`;
     output += `# nNodes ${numNodes} nGpus ${ngpus} totalGpus ${totalGPUs}\n`;
-    output += `# minBytes ${minBytes} maxBytes ${maxBytes}\n`;
+    output += `# nThread ${threads} nGpus ${perThread} minBytes ${minBytes} maxBytes ${maxBytes} step: ${factor}(factor) warmup iters: ${warmup} iters: ${iterations} validation: ${check}\n`;
     output += `#\n`;
 
     if (isMultiNode) {
@@ -646,7 +782,7 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
 
       for (
         let gpuIdx = 0;
-        gpuIdx < Math.min(ngpus, currentNode.gpus.length);
+        gpuIdx < Math.min(ngpus, currentNode.gpus.length) && rank < totalGPUs;
         gpuIdx++
       ) {
         const gpuName =
@@ -670,56 +806,73 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     output += `#       size         count    type   redop     time   algbw   busbw  error     time   algbw   busbw  error\n`;
     output += `#        (B)    (elements)                     (us)  (GB/s)  (GB/s)            (us)  (GB/s)  (GB/s)\n`;
 
+    if (perf)
+      output = output.replace("redop     time", "redop   root     time");
     let totalBusBW = 0;
     sizes.forEach((sizeBytes) => {
-      const bandwidth = this.calculateNCCLBandwidthMultiNode(
-        sizeBytes,
-        ngpus,
-        numNodes,
-        node.systemType,
-      );
-      const latency = this.calculateNCCLLatencyMultiNode(
-        sizeBytes,
-        ngpus,
-        numNodes,
-        node.systemType,
-      );
+      // calculateNCCLBandwidthMultiNode already returns a real-world
+      // ACHIEVED BUS-BANDWIDTH ceiling (ncclBaselineBandwidthGBs is a
+      // documented busbw figure, not algbw) -- so busBW is that value
+      // directly, and algbw is DERIVED by dividing out the collective's
+      // ring factor (busbw = algbw * ringFactor is the real NCCL-tests
+      // relationship). The old code multiplied the busbw-scale baseline
+      // by the ring factor a SECOND time, inflating results ~1.75x for
+      // all_reduce (PHYS-5).
+      const busBW = singleRank
+        ? 0
+        : linkRatio *
+          this.calculateNCCLBandwidthMultiNode(
+            sizeBytes,
+            node.gpus.slice(0, ngpus),
+            numNodes,
+            node.systemType,
+          );
+      const latency =
+        this.calculateNCCLLatencyMultiNode(
+          sizeBytes,
+          ngpus,
+          numNodes,
+          node.gpus.slice(0, ngpus),
+          node.systemType,
+        ) / linkRatio;
 
-      // Bus bandwidth depends on collective type
-      let busBW: number;
+      let ringFactor: number;
       switch (operation) {
         case "all_reduce":
-          busBW = (bandwidth * 2 * (totalGPUs - 1)) / totalGPUs; // Ring all-reduce
+          ringFactor = (2 * (totalGPUs - 1)) / totalGPUs;
           break;
         case "all_gather":
-          busBW = (bandwidth * (totalGPUs - 1)) / totalGPUs;
-          break;
         case "reduce_scatter":
-          busBW = (bandwidth * (totalGPUs - 1)) / totalGPUs;
+          ringFactor = (totalGPUs - 1) / totalGPUs;
           break;
         case "broadcast":
-          busBW = bandwidth;
+          ringFactor = 1;
           break;
         default:
-          busBW = bandwidth * 2;
+          ringFactor = 2;
       }
+      // Guard the singleRank case explicitly: busBW is already 0 there,
+      // but ringFactor is also 0 for all_reduce, and 0/0 is NaN.
+      const algBW = singleRank ? 0 : busBW / ringFactor;
 
       totalBusBW += busBW;
 
-      const sizeStr = this.formatSize(sizeBytes).padStart(12);
+      const sizeStr = (
+        perf ? String(sizeBytes) : this.formatSize(sizeBytes)
+      ).padStart(12);
       const countStr = Math.floor(sizeBytes / 4)
         .toString()
         .padStart(12); // Assuming float32
       const timeStr = latency.toFixed(1).padStart(8);
-      const algbwStr = bandwidth.toFixed(2).padStart(7);
+      const algbwStr = algBW.toFixed(2).padStart(7);
       const busbwStr = busBW.toFixed(2).padStart(7);
 
-      output += `${sizeStr} ${countStr}   float     sum   ${timeStr} ${algbwStr} ${busbwStr}  0e+00   ${timeStr} ${algbwStr} ${busbwStr}  0e+00\n`;
+      output += `${sizeStr} ${countStr}   float     sum   ${perf ? "-1  " : ""}${timeStr} ${algbwStr} ${busbwStr}  0e+00   ${timeStr} ${algbwStr} ${busbwStr}  0e+00\n`;
     });
 
     const avgBusBW = totalBusBW / sizes.length;
     output += `# Out of bounds values : 0 OK\n`;
-    output += `# Avg bus bandwidth    : ${avgBusBW.toFixed(2)}\n`;
+    output += `# Avg bus bandwidth    : ${avgBusBW.toFixed(perf ? 4 : 2)}\n`;
     output += `#\n`;
 
     // Add performance summary for multi-node
@@ -757,16 +910,24 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     context: CommandContext,
   ): CommandResult {
     const iterationsStr = parsed.flags.get("iterations");
-    const iterations = parseInt(
-      typeof iterationsStr === "string" ? iterationsStr : "1000",
-      10,
-    );
+    const iterations = Number(iterationsStr ?? "1000");
+    if (
+      !Number.isSafeInteger(iterations) ||
+      iterations < 1 ||
+      iterations > 10000 ||
+      iterationsStr === true
+    )
+      return this.createError("Iterations must be between 1 and 10000");
 
     const node = this.getNode(context);
     if (!node) {
       return this.createError("No node selected");
     }
 
+    if (node.gpus.some(unavailable))
+      return this.createError(
+        "NCCL burn-in failed: participating GPU is offline",
+      );
     let output = `NCCL Burn-in Test\n`;
     output += `================\n`;
     output += `Iterations: ${iterations}\n`;
@@ -775,11 +936,18 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     // Simulate burn-in test with progress
     output += `Running NCCL AllReduce burn-in...\n`;
 
-    // Calculate bandwidth statistics
+    // Real per-architecture busbw ceiling (same source Task 1/5's NCCL
+    // handlers use), scaled by NVLink health -- previously a flat
+    // 280-300 GB/s literal regardless of architecture (SIM-31).
+    const sysType = (node.systemType || "DGX-A100") as SystemType;
+    const baseline =
+      ncclBaselineBandwidthGBs[sysType] ?? ncclBaselineBandwidthGBs["DGX-A100"];
+    const nvlinkHealth = getNvlinkHealthRatio(node.gpus);
+
     const bandwidths: number[] = [];
 
     for (let i = 1; i <= Math.min(10, iterations); i++) {
-      const bandwidth = 280 + Math.random() * 20; // 280-300 GB/s
+      const bandwidth = baseline * (0.9 + Math.random() * 0.1) * nvlinkHealth;
       bandwidths.push(bandwidth);
       output += `Iteration ${i}/${iterations}: ${bandwidth.toFixed(2)} GB/s\n`;
     }
@@ -788,7 +956,7 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       output += `... (${iterations - 10} more iterations)\n`;
       // Generate additional bandwidth values for statistics
       for (let i = 11; i <= iterations; i++) {
-        bandwidths.push(280 + Math.random() * 20);
+        bandwidths.push(baseline * (0.9 + Math.random() * 0.1) * nvlinkHealth);
       }
     }
 
@@ -854,6 +1022,8 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       return this.createError(`GPU not found`);
     }
 
+    if (gpusToTest.some(unavailable))
+      return this.createError("gpu-burn failed: participating GPU is offline");
     // Simulate stress test - ramp up utilization and temperature
     const originalState = gpusToTest.map((gpu: GPU) => ({
       id: gpu.id,
@@ -873,13 +1043,12 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     });
 
     const hplSpecs = getHardwareSpecs(node.systemType || "DGX-A100");
-    const gpuFlops = hplSpecs.gpu.fp64Tflops * 1000; // Gflop/s per GPU
 
     let output = `gpu-burn ${duration}\n`;
     output += `GPU 0: ${gpusToTest[0]?.name || "Unknown GPU"}\n`;
 
     // Simulate progress updates (real gpu-burn emits lines like these)
-    const sampleCount = Math.min(5, Math.floor(duration / 10));
+    const sampleCount = Math.max(1, Math.min(5, Math.floor(duration / 10)));
     const elapsedStep = Math.floor(duration / sampleCount);
     for (let sample = 0; sample < sampleCount; sample++) {
       const elapsed = (sample + 1) * elapsedStep;
@@ -887,6 +1056,16 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       const processed = Math.round((pct / 100) * 8192);
       gpusToTest.forEach((gpu: GPU, idx: number) => {
         const temp = Math.min(85, gpu.temperature + 10 + sample * 2);
+        // A GPU already capped below its rated TDP, or already
+        // clock-throttled (e.g. by a persistent thermal fault) before the
+        // burn starts, can't sustain the static theoretical Gflop/s figure
+        // -- previously this number only reflected powerLimit, never
+        // clocksSM, so a clock-throttled-but-not-power-capped GPU still
+        // reported healthy numbers (PHYS-15 follow-up, bot review).
+        const gpuFlops =
+          hplSpecs.gpu.fp64Tflops *
+          1000 *
+          Math.min(getClockRatio(gpu), getPowerCapRatio(gpu));
         const flops = gpuFlops * (0.97 + Math.random() * 0.02);
         output += `GPU ${idx}: ${pct}% proc'd: ${processed} (8192) - ${flops.toFixed(1)} Gflop/s - temp: ${temp.toFixed(0)}C [OK]\n`;
       });
@@ -899,7 +1078,11 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
         ? `\x1b[32mOK\x1b[0m\n`
         : `\x1b[33mNote: ${thermalIssues.length} GPU(s) near thermal limit\x1b[0m\n`;
 
-    // Reset GPUs to original state after test via StateMutator
+    // Reset GPUs to original state after test via StateMutator. Delay
+    // matches the user-requested duration (converted to ms), not a fixed
+    // 2 seconds -- previously a 300-second burn's simulated "GPU is under
+    // load" state reverted after 2 real seconds regardless of what
+    // duration was requested (PHYS-15).
     setTimeout(() => {
       const restoreMutator = this.resolveMutator(context);
       originalState.forEach((saved) => {
@@ -909,88 +1092,7 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
           powerDraw: saved.powerDraw,
         });
       });
-    }, 2000);
-
-    return this.createSuccess(output);
-  }
-
-  private handleAllReducePerf(
-    parsed: ParsedCommand,
-    context: CommandContext,
-  ): CommandResult {
-    const minBytesStr = parsed.flags.get("minbytes") || parsed.flags.get("b");
-    const maxBytesStr = parsed.flags.get("maxbytes") || parsed.flags.get("e");
-    const ngpusStr = parsed.flags.get("ngpus") || parsed.flags.get("g");
-
-    const minBytes = this.parseSize(
-      typeof minBytesStr === "string" ? minBytesStr : "8",
-    );
-    const maxBytes = this.parseSize(
-      typeof maxBytesStr === "string" ? maxBytesStr : "134217728",
-    );
-    const ngpus = parseInt(typeof ngpusStr === "string" ? ngpusStr : "8");
-
-    const node = this.getNode(context);
-    if (!node) {
-      return this.createError("No node selected");
-    }
-
-    const gpuName = node.gpus[0]?.name || "NVIDIA A100-SXM4-80GB";
-
-    let output = `# nThread 1 nGpus 1 minBytes ${minBytes} maxBytes ${maxBytes} step: 2(factor) warmup iters: 5 iters: 20 agg iters: 1 validation: 1 graph: 0\n`;
-    output += `#\n`;
-    output += `# Using devices\n`;
-
-    for (let i = 0; i < Math.min(ngpus, node.gpus.length); i++) {
-      const pci =
-        node.gpus[i]?.pciAddress ||
-        `0x${(7 + i * 3).toString(16).padStart(2, "0")}`;
-      output += `#  Rank  ${i} Group  0 Pid  ${12345 + i} on ${node.hostname || node.id} device  ${i} [${pci.substring(pci.length - 4, pci.length - 2)}] ${gpuName}\n`;
-    }
-
-    output += `#\n`;
-    output += `#                                                              out-of-place                       in-place\n`;
-    output += `#       size         count      type   redop    root     time   algbw   busbw #wrong     time   algbw   busbw #wrong\n`;
-    output += `#        (B)    (elements)                               (us)  (GB/s)  (GB/s)            (us)  (GB/s)  (GB/s)\n`;
-
-    const sizes: number[] = [];
-    let size = minBytes;
-    while (size <= maxBytes) {
-      sizes.push(size);
-      size *= 2;
-    }
-
-    let totalBusBW = 0;
-    sizes.forEach((sizeBytes) => {
-      const bandwidth = this.calculateNCCLBandwidthMultiNode(
-        sizeBytes,
-        ngpus,
-        1,
-        node.systemType,
-      );
-      const latency = this.calculateNCCLLatencyMultiNode(
-        sizeBytes,
-        ngpus,
-        1,
-        node.systemType,
-      );
-      const busBW = (bandwidth * 2 * (ngpus - 1)) / ngpus;
-      totalBusBW += busBW;
-
-      const sizeStr = sizeBytes.toString().padStart(12);
-      const countStr = Math.floor(sizeBytes / 4)
-        .toString()
-        .padStart(12);
-      const timeStr = latency.toFixed(2).padStart(9);
-      const algbwStr = bandwidth.toFixed(2).padStart(7);
-      const busbwStr = busBW.toFixed(2).padStart(7);
-
-      output += `${sizeStr} ${countStr}     float     sum      -1  ${timeStr} ${algbwStr} ${busbwStr}      0  ${timeStr} ${algbwStr} ${busbwStr}      0\n`;
-    });
-
-    const avgBusBW = totalBusBW / sizes.length;
-    output += `# Out of bounds values : 0 OK\n`;
-    output += `# Avg bus bandwidth    : ${avgBusBW.toFixed(4)}\n`;
+    }, duration * 1000);
 
     return this.createSuccess(output);
   }
@@ -1001,7 +1103,9 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
   ): CommandResult {
     const npStr = parsed.flags.get("np");
     const hostStr = parsed.flags.get("H") || parsed.flags.get("host");
-    const np = parseInt(typeof npStr === "string" ? npStr : "1");
+    const np = Number(npStr ?? 1);
+    if (npStr === true || !Number.isSafeInteger(np) || np < 1 || np > 65536)
+      return this.createError("mpirun: invalid process count");
 
     // Determine the underlying command from positional args
     const args = parsed.positionalArgs;
@@ -1028,7 +1132,8 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     if (executable === "all_reduce_perf" || executable.includes("all_reduce")) {
       // Delegate to all_reduce_perf handler, passing remaining args
       const innerParsed = { ...parsed, baseCommand: "all_reduce_perf" };
-      const innerResult = this.handleAllReducePerf(innerParsed, context);
+      const innerResult = this.handleRegularTest(innerParsed, context);
+      if (innerResult.exitCode !== 0) return innerResult;
       output += innerResult.output;
     } else if (executable === "hpl" || executable.includes("hpl")) {
       // Delegate to HPL handler
@@ -1039,12 +1144,13 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       };
       // Set nodes based on np / gpus-per-node
       if (!innerParsed.flags.has("nodes")) {
-        innerParsed.flags.set("nodes", "1");
+        innerParsed.flags.set("nodes", String(Math.ceil(np / 8)));
       }
       if (!innerParsed.flags.has("gpus-per-node")) {
-        innerParsed.flags.set("gpus-per-node", String(np));
+        innerParsed.flags.set("gpus-per-node", String(Math.min(np, 8)));
       }
       const innerResult = this.handleHPL(innerParsed, context);
+      if (innerResult.exitCode !== 0) return innerResult;
       output += innerResult.output;
     } else {
       // Generic wrapped command
@@ -1140,6 +1246,19 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
 
     const gpuCount = Math.min(node.gpus.length, 8);
     const gpuName = node.gpus[0]?.name || "NVIDIA A100-SXM4-80GB";
+    const bwSpecs = getHardwareSpecs(node.systemType || "DGX-A100");
+
+    // Calibrated against DGX-A100's real p2pBandwidthLatencyTest figures
+    // (diagonal 1555.2 GB/s self-bandwidth, off-diagonal 252.3 GB/s P2P)
+    // so A100's output is unchanged; generalized to other architectures
+    // via their own HBM/NVLink specs (PHYS-12 -- previously these two
+    // constants were printed identically for every architecture).
+    const P2P_SELF_BW_EFFICIENCY = 1555.2 / (2.039 * 1000); // vs A100's 2039 GB/s HBM peak
+    const P2P_PEER_BW_EFFICIENCY = 252.3 / (600 / 2); // vs A100's 300 GB/s per-direction NVLink aggregate
+    const selfBW =
+      bwSpecs.gpu.memoryBandwidthTBs * 1000 * P2P_SELF_BW_EFFICIENCY;
+    const peerBWBase =
+      (bwSpecs.nvlink.totalBandwidthGBs / 2) * P2P_PEER_BW_EFFICIENCY;
 
     const lines = [
       `[P2P (Peer-to-Peer) GPU Bandwidth Latency Test]`,
@@ -1163,7 +1282,13 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     for (let i = 0; i < gpuCount; i++) {
       let row = `     ${i}`;
       for (let j = 0; j < gpuCount; j++) {
-        const bw = i === j ? 1555.2 : 252.3 + (i + j) * 0.5;
+        let bw: number;
+        if (i === j) {
+          bw = selfBW;
+        } else {
+          const pairHealth = getNvlinkHealthRatio([node.gpus[i], node.gpus[j]]);
+          bw = (peerBWBase + (i + j) * 0.5) * pairHealth;
+        }
         row += `  ${bw.toFixed(1).padStart(5)}`;
       }
       lines.push(row);
@@ -1195,7 +1320,7 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
 
   private calculateNCCLBandwidthMultiNode(
     sizeBytes: number,
-    _gpusPerNode: number,
+    gpusInvolved: GPU[],
     numNodes: number,
     systemType: string,
   ): number {
@@ -1218,22 +1343,29 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
       efficiency = 0.85 + ((Math.min(sizeMB, 128) - 8) / 120) * 0.1;
     }
 
-    // For multi-node, bottleneck is inter-node bandwidth
+    // For multi-node, bottleneck is inter-node bandwidth -- already
+    // correctly ceiling-bound by real per-arch NIC specs (PHYS-6:
+    // multi-node NIC ceiling, verified and regression-locked, not
+    // changed here).
     if (numNodes > 1) {
       const effectiveBW = interNodeBW * efficiency * 0.85;
       return effectiveBW;
     }
 
-    // Single node: use system-type baseline NVLink bandwidth
+    // Single node: intra-node NVLink bandwidth, scaled down when any of
+    // the GPUs actually running this collective have a Down NVLink
+    // connection (PHYS-6).
     const intraNodeBW =
       ncclBaselineBandwidthGBs[sysType] ?? ncclBaselineBandwidthGBs["DGX-A100"];
-    return intraNodeBW * efficiency * 0.9;
+    const nvlinkHealth = getNvlinkHealthRatio(gpusInvolved);
+    return intraNodeBW * efficiency * 0.9 * nvlinkHealth;
   }
 
   private calculateNCCLLatencyMultiNode(
     sizeBytes: number,
     gpusPerNode: number,
     numNodes: number,
+    gpusInvolved: GPU[],
     systemType?: string,
   ): number {
     // Base latency
@@ -1241,12 +1373,20 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
     const interNodeLatency = 5; // us (InfiniBand)
 
     const sysType = (systemType || "DGX-A100") as SystemType;
+    // Same NVLink-health scaling calculateNCCLBandwidthMultiNode applies to
+    // busbw -- otherwise a Down link lowers the printed bandwidth columns
+    // but leaves the printed time column at the healthy baseline, which is
+    // mathematically inconsistent (time = size / bandwidth) and would show
+    // a sick link's run finishing in the same time as a healthy one (bot
+    // review follow-up).
     const intraNodeBW =
-      ncclBaselineBandwidthGBs[sysType] ?? ncclBaselineBandwidthGBs["DGX-A100"];
+      (ncclBaselineBandwidthGBs[sysType] ??
+        ncclBaselineBandwidthGBs["DGX-A100"]) *
+      getNvlinkHealthRatio(gpusInvolved);
     const bwSpecs = getHardwareSpecs(sysType);
     const interNodeBW =
       bwSpecs.network.interNodeBandwidthGBs * bwSpecs.network.hcaCount;
-    const bandwidth = numNodes > 1 ? interNodeBW : intraNodeBW;
+    const bandwidth = numNodes > 1 ? interNodeBW : Math.max(1, intraNodeBW);
     const transferTime = (sizeBytes / (bandwidth * 1e9)) * 1e6; // us
 
     if (numNodes > 1) {
@@ -1262,7 +1402,7 @@ ${efficiency < 0.8 ? "\n\x1b[33mNote: Efficiency below 80% may indicate:\n  - Su
 
   private parseSize(sizeStr: string): number {
     const match = sizeStr.match(/^(\d+(?:\.\d+)?)(B|K|M|G)?$/i);
-    if (!match) return parseInt(sizeStr) || 8;
+    if (!match) return NaN;
 
     const value = parseFloat(match[1]);
     const unit = (match[2] || "B").toUpperCase();

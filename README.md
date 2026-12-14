@@ -2,9 +2,9 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-1.6.1-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.7.0-blue?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
-![Tests](https://img.shields.io/badge/tests-3906_unit_|_459_E2E-brightgreen?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-4457_unit_|_495_E2E-brightgreen?style=for-the-badge)
 ![NVIDIA](https://img.shields.io/badge/NVIDIA-76B900?style=for-the-badge&logo=nvidia&logoColor=white)
 ![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)
@@ -36,15 +36,15 @@ The NCP-AII certification exam tests hands-on datacenter skills — but most peo
 
 ## At a Glance
 
-|                   |                                                                              |
-| ----------------- | ---------------------------------------------------------------------------- |
-| **Commands**      | 20 simulators, 229 CLI definitions across 17 categories                      |
-| **Scenarios**     | 40 story-driven labs across all 5 exam domains                               |
-| **Exam Prep**     | 199 practice questions + 65 tool selection + 175 deep mastery quizzes        |
-| **Architectures** | DGX A100, H100, H200, B200, GB200, VR200 (switchable from dashboard)         |
-| **Learning**      | 3-tier progression (Guided > Choice > Realistic) with SM-2 spaced repetition |
-| **Cloud Sync**    | Optional sign-in to save progress across devices (AWS Cognito)               |
-| **Tests**         | 3,906 unit + 459 E2E tests, 0 TypeScript errors, 0 lint warnings             |
+|                   |                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------- |
+| **Commands**      | 20 simulators, 215 CLI definitions across 17 categories                                   |
+| **Scenarios**     | 40 story-driven labs across all 5 exam domains                                            |
+| **Exam Prep**     | 199 practice questions + 65 tool selection + 175 deep mastery quizzes                     |
+| **Architectures** | DGX A100, H100, H200, B200, GB200, VR200 (switchable from dashboard)                      |
+| **Learning**      | 3-tier progression (Guided > Choice > Realistic) with SM-2 spaced repetition              |
+| **Cloud Sync**    | Optional sign-in to save progress across devices (AWS Cognito)                            |
+| **Tests**         | 4,457 unit tests and 495 browser cases across three Playwright profiles |
 
 ---
 
@@ -95,7 +95,7 @@ Switch architectures from the dashboard dropdown. Everything adapts — GPU spec
 ### Exam Dashboard
 
 - **199 questions** weighted by the NCP-AII blueprint across all 5 domains
-- **5 exam modes**: Full Practice (90 min), Quick Quiz, Gauntlet, Weak Area Focus, Review Mistakes
+- **Four exam modes** include Full Practice (90 min), Quick Quiz, Weak Area Focus and Review Mistakes
 - **Tool Selection Quizzes**: 65 "which tool do you use?" questions (10 per session)
 - **Deep Mastery Quizzes**: 175 questions on flags, output interpretation, and edge cases (25 per session)
 - Readiness score, domain performance heatmap, and full exam history
@@ -351,13 +351,13 @@ aws dynamodb scan --table-name Feedback-<your-stack-id> --region us-east-1
 
 ```bash
 npm run test           # Watch mode
-npm run test:run       # Single run (3,906 unit tests)
+npm run test:run       # Single run (4,457 unit tests)
 npm run test:coverage  # With coverage report
 npm run lint           # ESLint (0 errors, 0 warnings)
-npx playwright test    # 459 E2E tests (commands, scenarios, visual regression)
+npx playwright test    # 495 browser cases across 3 profiles
 ```
 
-CI/CD via GitHub Actions runs lint, tests, and production build on every push.
+GitHub Actions runs lint, type checks, coverage, a production build and the desktop Playwright suite on pushes and pull requests to dev and main. Visual baselines run locally on Windows.
 
 ---
 
@@ -382,10 +382,10 @@ CI/CD via GitHub Actions runs lint, tests, and production build on every push.
 src/
 ├── components/       # 80 React components
 ├── simulators/       # 20 command simulators + BaseSimulator
-├── cli/              # Data-driven CLI framework (229 JSON definitions)
+├── cli/              # Data-driven CLI framework (215 CLI definitions)
 ├── data/             # Scenarios, exam questions, hardware specs
 ├── store/            # Zustand stores + sandbox context
-├── utils/            # 41 utility modules
+├── utils/            # 43 utility modules
 ├── types/            # TypeScript definitions
 └── App.tsx           # 5-tab layout (Simulator, Labs, Exams, Docs, About)
 ```
@@ -393,6 +393,20 @@ src/
 ---
 
 ## Roadmap
+
+### Completed (v1.7.0)
+
+- [x] One unified thermal model: watts-driven temperature, ~70-75C full-load equilibrium, power capping that measurably cools, and injected thermal faults that persist until remediated
+- [x] Simulation physics reaches scenario sandboxes, with threshold events routed from the cluster actually being ticked
+- [x] nvidia-smi power-limit bounds, throttle-reason and P-state reporting, ECC/compute-mode setters, and a consolidated --query-gpu field map
+- [x] Benchmarks that degrade with real hardware state (downed NVLinks, throttled clocks, capped power) on corrected NCCL and HPL math
+- [x] Per-HCA InfiniBand identities (mlx5_N, unique GUIDs/LIDs), device- and LID-aware fabric tools, and an ib-port-error fault type
+- [x] Slurm state and output truthfulness: down nodes in sinfo, compressed hostlists, DRAIN semantics with required Reason, resource-checked srun
+- [x] Multi-node Slurm batch allocation and cancellation, with checks for unavailable GPUs
+- [x] Mission faults survive simulation ticks and expose consistent evidence across commands
+- [x] DCGM health watches are isolated by scenario and group
+- [x] Timed exam submission, mistake review, weak-area selection and keyboard navigation
+- [x] Progress saves during continuous metric updates and cloud sync merges user progress without copying live hardware
 
 ### Completed (v1.6.1)
 
@@ -437,19 +451,19 @@ src/
 
 ### Completed (v1.2.0)
 
-- [x] 20 command simulators with 229 CLI definitions across 17 categories
+- [x] 20 command simulators with 215 CLI definitions across 17 categories
 - [x] 32 narrative scenarios with story-driven learning across all 5 domains
-- [x] 199 exam questions, 60 tool selection quizzes, and 150 deep mastery quizzes
+- [x] 199 exam questions, 65 tool selection quizzes, and 175 deep mastery quizzes
 - [x] Multi-architecture support (DGX A100, H100, H200, B200, GB200, VR200)
 - [x] User authentication and cloud sync (AWS Cognito + DynamoDB)
 - [x] Sandbox isolation with automatic per-step fault injection
 - [x] 3-tier learning progression with spaced repetition (SM-2)
 - [x] D3.js topology visualization (NVLink and InfiniBand fabric maps)
 - [x] Spotlight tour, data-driven CLI framework, tab completion
-- [x] CI/CD pipeline with 3,510 unit + 307 E2E tests, 0 TypeScript errors
+- [x] CI/CD pipeline running unit tests, lint, typecheck, and E2E on every push
 - [x] Security hardening (secret scanning, error sanitization, rate limiting)
 - [x] Bundle splitting (main chunk reduced from 2,304 kB to 1,077 kB)
-- [x] E2E tests with Playwright (307 tests across 7 spec files)
+- [x] E2E tests with Playwright across 3 viewport profiles (see Testing above for current counts)
 - [x] Inline MissionCard with click-to-paste commands, quiz gating, and mount animation
 - [x] nvidia-smi ERR! display for Critical GPU health status
 

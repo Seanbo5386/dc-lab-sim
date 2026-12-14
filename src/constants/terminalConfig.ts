@@ -140,7 +140,7 @@ export function generateWelcomeMessage(
     cmdRow("sinfo", "Slurm cluster info"),
     "",
     "\x1b[1;33mNeed help?\x1b[0m",
-    cmdRow("help", "Browse all 60+ commands"),
+    cmdRow("help", "Browse all 200+ commands"),
     cmdRow("help <command>", "Detailed docs & examples"),
     // Trailing blank line so the prompt isn't flush against the last row.
     "",

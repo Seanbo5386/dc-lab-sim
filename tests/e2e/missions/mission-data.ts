@@ -389,7 +389,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-2",
         type: "observe",
-        expectedCommands: ["ipmitool power status"],
+        expectedCommands: ["ipmitool chassis power status"],
         hasQuiz: false,
       },
       {
@@ -634,7 +634,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["mlxcables"],
+        expectedCommands: ["mst start", "mlxcables"],
         hasQuiz: false,
       },
       {
@@ -711,7 +711,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-6",
         type: "command",
-        expectedCommands: ["mlxcables"],
+        expectedCommands: ["mst start", "mlxcables"],
         hasQuiz: false,
       },
       {
@@ -1373,7 +1373,9 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-6",
         type: "command",
-        expectedCommands: ["dcgmi dmon -e 203,204"],
+        expectedCommands: [
+          "nvidia-smi --query-gpu=memory.used,memory.free --format=csv -i 0",
+        ],
         hasQuiz: false,
       },
       {
@@ -1386,14 +1388,14 @@ export const ALL_MISSIONS: Mission[] = [
         id: "step-8",
         type: "command",
         expectedCommands: [
-          "scontrol update nodename=dgx-01 state=drain reason='GPU memory cleanup'",
+          "scontrol update nodename=dgx-00 state=drain reason='GPU memory cleanup'",
         ],
         hasQuiz: false,
       },
       {
         id: "step-9",
         type: "command",
-        expectedCommands: ["docker container prune -f"],
+        expectedCommands: ["docker stop orphan-gpu-0"],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
@@ -1406,7 +1408,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-11",
         type: "command",
-        expectedCommands: ["scontrol update nodename=dgx-01 state=resume"],
+        expectedCommands: ["scontrol update nodename=dgx-00 state=resume"],
         hasQuiz: false,
       },
     ],
@@ -1588,7 +1590,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-7",
         type: "command",
-        expectedCommands: ["mlxconfig -d /dev/mst/mt41686_pciconf0 q"],
+        expectedCommands: ["mlxconfig -d /dev/mst/mt4123_pciconf0 q"],
         hasQuiz: false,
       },
       {
@@ -1702,7 +1704,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["sbatch --gres=gpu:1"],
+        expectedCommands: ['sbatch --gres=gpu:1 --wrap="nvidia-smi -L"'],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
@@ -1754,26 +1756,30 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-2",
         type: "command",
-        expectedCommands: ["docker pull nvcr.io/nvidia/pytorch"],
+        expectedCommands: ["docker pull nvcr.io/nvidia/pytorch:24.01-py3"],
         hasQuiz: false,
       },
       {
         id: "step-3",
         type: "command",
-        expectedCommands: ["docker run --rm --gpus all"],
+        expectedCommands: [
+          "docker run --rm --gpus all nvcr.io/nvidia/pytorch:24.01-py3 nvidia-smi -L",
+        ],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
       {
         id: "step-4",
         type: "command",
-        expectedCommands: ["enroot import"],
+        expectedCommands: [
+          "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3",
+        ],
         hasQuiz: false,
       },
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["enroot create"],
+        expectedCommands: ["enroot create --name pytorch pytorch.sqsh"],
         hasQuiz: false,
       },
       {
@@ -1786,7 +1792,9 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-7",
         type: "command",
-        expectedCommands: ["srun --container-image"],
+        expectedCommands: [
+          "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi",
+        ],
         hasQuiz: false,
       },
       {
@@ -1876,20 +1884,20 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-3",
         type: "command",
-        expectedCommands: ["NCCL_DEBUG=INFO"],
+        expectedCommands: ["export NCCL_DEBUG=INFO"],
         hasQuiz: false,
       },
       {
         id: "step-4",
         type: "command",
-        expectedCommands: ["NCCL_IB_DISABLE=0"],
+        expectedCommands: ["export NCCL_IB_DISABLE=0"],
         hasQuiz: true,
         quizCorrectIndex: 1,
       },
       {
         id: "step-5",
         type: "command",
-        expectedCommands: ["NCCL_P2P_DISABLE=0"],
+        expectedCommands: ["export NCCL_P2P_DISABLE=0"],
         hasQuiz: false,
       },
       {
@@ -1901,7 +1909,9 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-7",
         type: "command",
-        expectedCommands: ["mpirun -np 16 -H node1,node2 all_reduce_perf"],
+        expectedCommands: [
+          "mpirun -np 64 -H dgx-00,dgx-01,dgx-02,dgx-03,dgx-04,dgx-05,dgx-06,dgx-07 all_reduce_perf",
+        ],
         hasQuiz: false,
       },
       {
@@ -1933,7 +1943,7 @@ export const ALL_MISSIONS: Mission[] = [
       {
         id: "step-1",
         type: "command",
-        expectedCommands: ["cat HPL.dat"],
+        expectedCommands: ["cat /root/HPL.dat"],
         hasQuiz: true,
         quizCorrectIndex: 2,
       },
@@ -2271,6 +2281,487 @@ export const ALL_MISSIONS: Mission[] = [
         id: "step-10",
         type: "command",
         expectedCommands: ["ibdiagnet"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain1-bringup-bmc-discovery",
+    title: "First Light: Bringing a DGX Node Online",
+    domain: 1,
+    steps: [
+      {
+        id: "step-1",
+        type: "concept",
+        expectedCommands: [],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["ipmitool sel list", "ipmitool sel elist"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: ["ipmitool sensor list"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["lspci | grep -i nvidia", "lspci"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["dmesg | grep -i nvrm", "dmesg"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: ["nvidia-smi"],
+        hasQuiz: true,
+        quizCorrectIndex: 2,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["nvidia-smi -pm 1"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain1-bringup-driver-validation",
+    title: "Driver & Firmware Validation",
+    domain: 1,
+    steps: [
+      {
+        id: "step-1",
+        type: "command",
+        expectedCommands: ["dmidecode -t bios", "dmidecode"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["lsmod | grep nvidia", "lsmod"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: ["cat /proc/driver/nvidia/version"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["nvcc --version"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["nvidia-smi -q"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: ["nvidia-smi -q -d ECC"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["nvidia-smi -q"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain1-bringup-ib-fabric-init",
+    title: "Wiring the Fabric: InfiniBand Initialization",
+    domain: 1,
+    steps: [
+      {
+        id: "step-1",
+        type: "command",
+        expectedCommands: ["mst status", "mst start"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["mlxconfig -d /dev/mst/mt4123_pciconf0 q"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: ["ibstat"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["iblinkinfo"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["ibdiagnet"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: ["perfquery"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["ofed_info -s"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["ibhosts"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain1-bringup-fabric-manager",
+    title: "NVLink & Fabric Manager Activation",
+    domain: 1,
+    steps: [
+      {
+        id: "step-1",
+        type: "concept",
+        expectedCommands: [],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["systemctl status nvidia-fabricmanager"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: [
+          "systemctl start nvidia-fabricmanager",
+          "systemctl status nvidia-fabricmanager",
+        ],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["nv-fabricmanager status", "nv-fabricmanager"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["nvidia-smi topo -m"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: [
+          "nvidia-smi nvlink --status",
+          "nvidia-smi nvlink -s",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["systemctl enable nvidia-fabricmanager"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain3-bringup-slurm-config",
+    title: "Standing Up the Scheduler: Slurm Partitions & Health",
+    domain: 3,
+    steps: [
+      {
+        id: "step-1",
+        type: "command",
+        expectedCommands: ["sinfo", "sinfo -N -l"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["scontrol show node dgx-00", "scontrol show node"],
+        hasQuiz: true,
+        quizCorrectIndex: 0,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ['sbatch --gres=gpu:1 --wrap="nvidia-smi -L"'],
+        hasQuiz: false,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["squeue"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: [
+          "sacct -j 1 --format=JobID,State,AllocTRES",
+          "sacct",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["scontrol show partition gpu"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["srun --gres=gpu:1 nvidia-smi -L"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain3-bringup-container-runtime",
+    title: "Container Runtime: Docker, Enroot & Pyxis with NGC",
+    domain: 3,
+    steps: [
+      {
+        id: "step-1",
+        type: "command",
+        expectedCommands: [
+          "docker run --rm --gpus all nvidia/cuda:12.2.0-base nvidia-smi -L",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["ngc config set", "ngc registry image list"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: [
+          "enroot import docker://nvcr.io#nvidia/pytorch:24.01-py3",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["enroot create --name pytorch pytorch.sqsh"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["enroot list"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: [
+          "srun --gres=gpu:1 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi",
+        ],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: [
+          "srun --gres=gpu:8 --container-image=nvcr.io#nvidia/pytorch:24.01-py3 nvidia-smi -L",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["nvidia-container-cli --version"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain4-verify-nccl-allreduce",
+    title: "Validation: Multi-Node NCCL All-Reduce",
+    domain: 4,
+    steps: [
+      {
+        id: "step-1",
+        type: "concept",
+        expectedCommands: [],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: [
+          "all_reduce_perf -b 8 -e 256M -f 2 -g 8",
+          "nccl-test -b 8 -e 256M -g 8",
+        ],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: [
+          "mpirun -np 64 all_reduce_perf -b 8 -e 1G -f 2 -g 1",
+        ],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["perfquery"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["nvidia-smi -q -d TEMPERATURE", "nvidia-smi"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: ["ibstat"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["sacct --format=JobID,State,AllocTRES,Elapsed"],
+        hasQuiz: false,
+      },
+    ],
+  },
+  {
+    id: "domain4-verify-dcgm-diagnostics",
+    title: "Validation: DCGM Diagnostic Levels & ECC Baseline",
+    domain: 4,
+    steps: [
+      {
+        id: "step-1",
+        type: "concept",
+        expectedCommands: [],
+        hasQuiz: false,
+      },
+      {
+        id: "step-2",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 1"],
+        hasQuiz: true,
+        quizCorrectIndex: 2,
+      },
+      {
+        id: "step-3",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 2"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-4",
+        type: "command",
+        expectedCommands: ["dcgmi diag -r 3"],
+        hasQuiz: true,
+        quizCorrectIndex: 1,
+      },
+      {
+        id: "step-5",
+        type: "command",
+        expectedCommands: ["nvidia-smi -q -d ECC", "dcgmi health -c"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-6",
+        type: "command",
+        expectedCommands: [
+          "dcgmi policy --set --condition ecc --action log",
+          "dcgmi policy --get",
+        ],
+        hasQuiz: false,
+      },
+      {
+        id: "step-7",
+        type: "command",
+        expectedCommands: ["sinfo -N -l"],
+        hasQuiz: false,
+      },
+      {
+        id: "step-8",
+        type: "command",
+        expectedCommands: ["nvidia-bug-report.sh"],
         hasQuiz: false,
       },
     ],

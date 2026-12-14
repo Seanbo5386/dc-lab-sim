@@ -1,3 +1,4 @@
+import { choiceOrder } from "@/utils/choiceOrder";
 import React, { useState, useMemo, useCallback } from "react";
 import {
   TOOL_MASTERY_QUESTIONS,
@@ -68,6 +69,11 @@ export const ToolMasteryQuiz: React.FC<ToolMasteryQuizProps> = ({
   const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
   const [results, setResults] = useState<AnswerResult[]>([]);
 
+  const orders = useMemo(
+    () => questions.map((q) => choiceOrder(q.choices)),
+    [questions],
+  );
+  const order = orders[currentQuestionIndex];
   const currentQuestion = questions[currentQuestionIndex];
   const totalQuestions = questions.length;
   const passingScore = Math.ceil(totalQuestions * PASSING_THRESHOLD);
@@ -193,7 +199,7 @@ export const ToolMasteryQuiz: React.FC<ToolMasteryQuizProps> = ({
 
         {/* Answer choices */}
         <div className="space-y-2 mb-6">
-          {currentQuestion.choices.map((choice, index) => (
+          {order.map((index, position) => (
             <button
               key={index}
               onClick={() => handleAnswerSelect(index)}
@@ -204,9 +210,9 @@ export const ToolMasteryQuiz: React.FC<ToolMasteryQuizProps> = ({
               }`}
             >
               <span className="text-gray-500 font-mono mr-2">
-                {String.fromCharCode(65 + index)}.
+                {String.fromCharCode(65 + position)}.
               </span>
-              {choice}
+              {currentQuestion.choices[index]}
             </button>
           ))}
         </div>
@@ -257,8 +263,10 @@ export const ToolMasteryQuiz: React.FC<ToolMasteryQuizProps> = ({
             <p className="text-gray-300 text-sm m-0">
               The correct answer was{" "}
               <span className="text-nvidia-green font-semibold">
-                {String.fromCharCode(65 + currentQuestion.correctAnswer)}.{" "}
-                {currentQuestion.choices[currentQuestion.correctAnswer]}
+                {String.fromCharCode(
+                  65 + order.indexOf(currentQuestion.correctAnswer),
+                )}
+                . {currentQuestion.choices[currentQuestion.correctAnswer]}
               </span>
             </p>
           )}

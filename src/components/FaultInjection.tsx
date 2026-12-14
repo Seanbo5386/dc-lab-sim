@@ -1,8 +1,16 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useSimulationStore } from "@/store/simulationStore";
-import { scenarioContextManager } from "@/store/scenarioContext";
-import type { StateMutator } from "@/simulators/BaseSimulator";
-import { MetricsSimulator } from "@/utils/metricsSimulator";
+import {
+  resolveEffectiveCluster,
+  resolveEffectiveMutator,
+} from "@/utils/effectiveState";
+import {
+  getRatedTDP,
+  heatWattsFraction,
+  clampFaultTargetTemp,
+} from "@/simulation/clusterPhysicsEngine";
+import { MetricsSimulator, injectHCAFault } from "@/utils/metricsSimulator";
+import type { DGXNode } from "@/types/hardware";
 import { useFaultToastStore } from "@/store/faultToastStore";
 import {
   applyRemediation,
@@ -31,12 +39,20 @@ import {
   TerminalSquare,
   Sparkles,
   Send,
+  Network,
 } from "lucide-react";
 import { useLearningProgressStore } from "@/store/learningProgressStore";
 
 const metricsSimulator = new MetricsSimulator();
 
-type BasicFaultType = "xid" | "ecc" | "thermal" | "nvlink" | "power" | "pcie";
+type BasicFaultType =
+  | "xid"
+  | "ecc"
+  | "thermal"
+  | "nvlink"
+  | "power"
+  | "pcie"
+  | "ib-port-error";
 
 const SURPRISE_TYPES = [
   "xid",
@@ -46,52 +62,6 @@ const SURPRISE_TYPES = [
   "power",
   "pcie",
 ] as const;
-
-/**
- * Get a mutator that routes to ScenarioContext when active, otherwise to global store.
- */
-function getMutator(): StateMutator {
-  const activeContext = scenarioContextManager.getActiveContext();
-  if (activeContext) {
-    return {
-      updateGPU: (nodeId, gpuId, updates) =>
-        activeContext.updateGPU(nodeId, gpuId, updates),
-      addXIDError: (nodeId, gpuId, error) =>
-        activeContext.addXIDError(nodeId, gpuId, error),
-      updateNodeHealth: (nodeId, health) =>
-        activeContext.updateNodeHealth(nodeId, health),
-      setMIGMode: (nodeId, gpuId, enabled) =>
-        activeContext.setMIGMode(nodeId, gpuId, enabled),
-      setSlurmState: (nodeId, state, reason) =>
-        activeContext.setSlurmState(nodeId, state, reason),
-      allocateGPUsForJob: (nodeId, gpuIds, jobId, targetUtilization) =>
-        activeContext.allocateGPUsForJob(
-          nodeId,
-          gpuIds,
-          jobId,
-          targetUtilization,
-        ),
-      deallocateGPUsForJob: (jobId) =>
-        activeContext.deallocateGPUsForJob(jobId),
-    };
-  }
-  const store = useSimulationStore.getState();
-  return {
-    updateGPU: (nodeId, gpuId, updates) =>
-      store.updateGPU(nodeId, gpuId, updates),
-    addXIDError: (nodeId, gpuId, error) =>
-      store.addXIDError(nodeId, gpuId, error),
-    updateNodeHealth: (nodeId, health) =>
-      store.updateNodeHealth(nodeId, health),
-    setMIGMode: (nodeId, gpuId, enabled) =>
-      store.setMIGMode(nodeId, gpuId, enabled),
-    setSlurmState: (nodeId, state, reason) =>
-      store.setSlurmState(nodeId, state, reason),
-    allocateGPUsForJob: (nodeId, gpuIds, jobId, targetUtilization) =>
-      store.allocateGPUsForJob(nodeId, gpuIds, jobId, targetUtilization),
-    deallocateGPUsForJob: (jobId) => store.deallocateGPUsForJob(jobId),
-  };
-}
 
 interface FaultInjectionProps {
   onPasteCommand?: (cmd: string, targetNode?: string) => void;
@@ -110,8 +80,7 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
   // stops — the active context can change while the global cluster reference
   // stays the same, which would otherwise leave effectiveCluster stale.
   const effectiveCluster = useMemo(() => {
-    const activeContext = scenarioContextManager.getActiveContext();
-    return activeContext ? activeContext.getCluster() : cluster;
+    return resolveEffectiveCluster(cluster);
     // activeScenario is an intentional recompute trigger: the active context is
     // read from scenarioContextManager (external to React) and changes when a
     // scenario starts or stops, which the exhaustive-deps rule cannot see.
@@ -216,6 +185,22 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
   >(null);
   const [surpriseRevealed, setSurpriseRevealed] = useState(false);
 
+  // ib-port-error targets the selected node's first HCA (not a GPU), so it
+  // routes through the HCA-scoped mutator instead of the GPU pipeline.
+  // Returns false when the node has no HCA/port to fault.
+  const injectIBPortFault = (node: DGXNode): boolean => {
+    const hca = node.hcas[0];
+    if (!hca || hca.ports.length === 0) return false;
+    const faultedHCA = injectHCAFault(hca, 0);
+    resolveEffectiveMutator().updateHCA(
+      selectedNode,
+      hca.id,
+      hca.ports[0].portNumber,
+      faultedHCA.ports[0],
+    );
+    return true;
+  };
+
   const handleInjectFault = (
     faultType: BasicFaultType,
     options?: { surprise?: boolean },
@@ -223,11 +208,19 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
     const node = effectiveCluster.nodes.find((n) => n.id === selectedNode);
     if (!node) return;
 
-    const gpu = node.gpus[selectedGPU];
-    if (!gpu) return;
+    if (faultType === "ib-port-error") {
+      if (!injectIBPortFault(node)) return;
+    } else {
+      const gpu = node.gpus[selectedGPU];
+      if (!gpu) return;
 
-    const faultedGPU = metricsSimulator.injectFault(gpu, faultType);
-    getMutator().updateGPU(selectedNode, selectedGPU, faultedGPU);
+      const faultedGPU = metricsSimulator.injectFault(gpu, faultType);
+      resolveEffectiveMutator().updateGPU(
+        selectedNode,
+        selectedGPU,
+        faultedGPU,
+      );
+    }
 
     // Fire toast notification
     const desc = BASIC_FAULT_DESCRIPTIONS.find((d) => d.type === faultType);
@@ -247,7 +240,8 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
         severity:
           faultType === "thermal" ||
           faultType === "nvlink" ||
-          faultType === "power"
+          faultType === "power" ||
+          faultType === "ib-port-error"
             ? "warning"
             : "critical",
         xidCode: desc.relatedXIDCodes?.[0] || undefined,
@@ -279,15 +273,28 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
 
     const node = effectiveCluster.nodes.find((n) => n.id === selectedNode);
     if (!node) return;
-    const gpu = node.gpus[selectedGPU];
-    if (!gpu) return;
 
-    // Chain each selected fault so they accumulate on the same GPU.
-    let faulted = gpu;
-    for (const type of types) {
-      faulted = metricsSimulator.injectFault(faulted, type);
+    // ib-port-error targets the node's HCA, not a GPU — route it through the
+    // HCA pipeline and chain only the GPU-scoped faults onto the GPU.
+    const gpuTypes = types.filter(
+      (t): t is Exclude<BasicFaultType, "ib-port-error"> =>
+        t !== "ib-port-error",
+    );
+    if (types.includes("ib-port-error")) {
+      injectIBPortFault(node);
     }
-    getMutator().updateGPU(selectedNode, selectedGPU, faulted);
+
+    if (gpuTypes.length > 0) {
+      const gpu = node.gpus[selectedGPU];
+      if (!gpu) return;
+
+      // Chain each selected fault so they accumulate on the same GPU.
+      let faulted = gpu;
+      for (const type of gpuTypes) {
+        faulted = metricsSimulator.injectFault(faulted, type);
+      }
+      resolveEffectiveMutator().updateGPU(selectedNode, selectedGPU, faulted);
+    }
 
     const labels = types.map(
       (t) => BASIC_FAULT_DESCRIPTIONS.find((d) => d.type === t)?.title ?? t,
@@ -309,7 +316,7 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
     const node = effectiveCluster.nodes.find((n) => n.id === selectedNode);
     if (!node) return;
 
-    const mutator = getMutator();
+    const mutator = resolveEffectiveMutator();
 
     switch (scenarioType) {
       case "gpu-hang": {
@@ -346,7 +353,9 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
       case "thermal-alert": {
         node.gpus.forEach((gpu) => {
           mutator.updateGPU(selectedNode, gpu.id, {
-            temperature: 90 + Math.random() * 10,
+            activeFaultHeatWatts:
+              getRatedTDP(gpu.name) *
+              heatWattsFraction(clampFaultTargetTemp(95, gpu.name)),
             healthStatus: "Warning",
           });
         });
@@ -397,16 +406,18 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
 
   const handleSimulateWorkload = () => {
     const node = effectiveCluster.nodes.find((n) => n.id === selectedNode);
-    if (!node) return;
+    const gpu = node?.gpus[selectedGPU];
+    if (!node || !gpu) return;
 
-    const updatedGPUs = metricsSimulator.simulateWorkload(
-      node.gpus,
+    // Scope to the selected GPU only — every other sandbox handler
+    // (handleInjectFault, handlePhysicalAction) already does this; Apply
+    // Workload was the one path that ignored the GPU selector (LIVE-5).
+    const [updatedGPU] = metricsSimulator.simulateWorkload(
+      [gpu],
       workloadPattern,
     );
-    const mutator = getMutator();
-    updatedGPUs.forEach((gpu) => {
-      mutator.updateGPU(selectedNode, gpu.id, gpu);
-    });
+    const mutator = resolveEffectiveMutator();
+    mutator.updateGPU(selectedNode, updatedGPU.id, updatedGPU);
 
     // Fire toast notification for workload
     const desc = WORKLOAD_DESCRIPTIONS.find(
@@ -428,7 +439,7 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
     const node = effectiveCluster.nodes.find((n) => n.id === selectedNode);
     if (!node) return;
 
-    const mutator = getMutator();
+    const mutator = resolveEffectiveMutator();
     node.gpus.forEach((gpu) => {
       mutator.updateGPU(selectedNode, gpu.id, {
         xidErrors: [],
@@ -444,10 +455,33 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
           txErrors: 0,
           rxErrors: 0,
         })),
+        activeFaultHeatWatts: 0,
+        faultPins: undefined,
         temperature: 65,
         powerDraw: gpu.powerLimit * 0.3,
         utilization: 5,
         rmaStatus: "none",
+      });
+    });
+
+    // Also clear any ib-port-error fault -- it sets a port Down/Polling
+    // with nonzero error counters via the HCA mutator, not the GPU one, so
+    // it's invisible to the loop above (bot review follow-up: "Clear All"
+    // previously left ibstat/ibporterrors still showing the IB fault even
+    // though the toast claimed everything was reset).
+    node.hcas.forEach((hca) => {
+      hca.ports.forEach((port) => {
+        mutator.updateHCA(selectedNode, hca.id, port.portNumber, {
+          state: "Active",
+          physicalState: "LinkUp",
+          errors: {
+            symbolErrors: 0,
+            linkDowned: 0,
+            portRcvErrors: 0,
+            portXmitDiscards: 0,
+            portXmitWait: 0,
+          },
+        });
       });
     });
 
@@ -480,7 +514,11 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
     if (!gpu) return;
     const result = applyRemediation(gpu, node, action);
     if (result.outcome === "fixed" && result.gpuUpdates) {
-      getMutator().updateGPU(selectedNode, selectedGPU, result.gpuUpdates);
+      resolveEffectiveMutator().updateGPU(
+        selectedNode,
+        selectedGPU,
+        result.gpuUpdates,
+      );
     }
     useFaultToastStore.getState().addToast({
       title:
@@ -773,6 +811,25 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
                 <div className="font-medium text-cyan-400">PCIe Error</div>
                 <div className="text-xs text-gray-400">
                   Bus communication fault
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={selectedFaults.has("ib-port-error")}
+              onClick={() => toggleFault("ib-port-error")}
+              className={`flex items-center gap-3 bg-teal-500/10 hover:bg-teal-500/20 border rounded-lg px-4 py-3 text-left transition-colors ${
+                selectedFaults.has("ib-port-error")
+                  ? "border-teal-400 ring-2 ring-teal-400/50"
+                  : "border-teal-500/30"
+              }`}
+            >
+              <Network className="w-5 h-5 text-teal-400" />
+              <div>
+                <div className="font-medium text-teal-400">IB Port Error</div>
+                <div className="text-xs text-gray-400">
+                  Degraded fabric link
                 </div>
               </div>
             </button>
@@ -1136,7 +1193,8 @@ export const FaultInjection: React.FC<FaultInjectionProps> = ({
               <div>
                 <div className="font-medium text-orange-400">Thermal Alert</div>
                 <div className="text-xs text-gray-400">
-                  All GPUs running hot (90-100°C)
+                  All GPUs overheat and throttle. Heavy load can cause shutdown
+                  (XID 79). Power-cycle the node to recover.
                 </div>
               </div>
             </button>

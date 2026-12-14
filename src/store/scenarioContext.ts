@@ -10,6 +10,8 @@ import type {
   GPU,
   DGXNode as Node,
   HealthStatus,
+  InfiniBandHCA,
+  InfiniBandPort,
   XIDError,
 } from "@/types/hardware";
 import type { SeedJob } from "@/types/scenarios";
@@ -33,6 +35,12 @@ interface StateChangeBase {
  */
 export type StateChange =
   | (StateChangeBase & { type: "gpu-update"; data: Partial<GPU> })
+  | (StateChangeBase & {
+      type: "hca-update";
+      hcaId: number;
+      portNumber: number;
+      data: Partial<InfiniBandPort>;
+    })
   | (StateChangeBase & { type: "node-update"; data: Partial<Node> })
   | (StateChangeBase & { type: "node-health"; data: { health: HealthStatus } })
   | (StateChangeBase & { type: "xid-error"; data: XIDError })
@@ -43,10 +51,27 @@ export type StateChange =
   | (StateChangeBase & { type: "mig-mode"; data: { enabled: boolean } })
   | (StateChangeBase & { type: "node-add"; data: Node });
 
+/**
+ * Cap on how many mutation records are retained in memory. The tick loop
+ * (useMetricsSimulation) can call mutation-recording methods once per second
+ * per changed GPU, so an unbounded array would grow without limit over a
+ * long session. `getMutationCount()` still increments forever (see
+ * `mutationCount`) so callers that poll for "did anything change" keep
+ * working; only the retained history is bounded.
+ */
+const MAX_RETAINED_MUTATIONS = 500;
+
 export class ScenarioContext {
   private scenarioId: string;
   private isolatedCluster: ClusterConfig;
   private mutations: StateChange[] = [];
+  /**
+   * Monotonically increasing count of mutations ever recorded, independent
+   * of how many are actually retained in `mutations`. Used by
+   * `getMutationCount()` so re-render-polling consumers (e.g. Dashboard)
+   * keep detecting change even after the retained array is capped.
+   */
+  private mutationCount = 0;
   private startTime: number;
   private readonly: boolean = false;
   private eventLog: EventLog;
@@ -97,6 +122,31 @@ export class ScenarioContext {
   }
 
   /**
+   * Record a mutation: append to the bounded retained history and bump the
+   * monotonic counter. Keeps `mutations` capped at MAX_RETAINED_MUTATIONS
+   * while `mutationCount` keeps incrementing forever.
+   *
+   * The tick loop calls updateGPU() once per second per changed GPU, so
+   * "gpu-update" entries dominate volume and would fill the cap within
+   * seconds of ticking. Evict the oldest "gpu-update" first so rarer,
+   * more meaningful entries (xid-error, node-health, slurm-state, node-add)
+   * survive — falling back to oldest-overall only once no gpu-update
+   * entries remain to drop.
+   */
+  private recordMutation(change: StateChange): void {
+    this.mutations.push(change);
+    this.mutationCount++;
+    if (this.mutations.length > MAX_RETAINED_MUTATIONS) {
+      const index = this.mutations.findIndex((m) => m.type === "gpu-update");
+      if (index !== -1) {
+        this.mutations.splice(index, 1);
+      } else {
+        this.mutations.shift();
+      }
+    }
+  }
+
+  /**
    * Update a GPU in the isolated state
    */
   updateGPU(
@@ -126,7 +176,7 @@ export class ScenarioContext {
     Object.assign(gpu, updates);
 
     // Track mutation
-    this.mutations.push({
+    this.recordMutation({
       type: "gpu-update",
       timestamp: Date.now(),
       nodeId,
@@ -134,6 +184,55 @@ export class ScenarioContext {
       data: updates,
       command,
       description: `Updated GPU ${gpuId} on ${nodeId}`,
+    });
+  }
+
+  /**
+   * Update an HCA port in the isolated state
+   */
+  updateHCA(
+    nodeId: string,
+    hcaId: number,
+    portNumber: number,
+    updates: Partial<InfiniBandPort>,
+    command?: string,
+  ): void {
+    if (this.readonly) {
+      logger.warn("Cannot update HCA in readonly context");
+      return;
+    }
+
+    const node = this.getNode(nodeId);
+    if (!node) {
+      logger.error(`Node ${nodeId} not found in scenario context`);
+      return;
+    }
+
+    const hca = node.hcas.find((h: InfiniBandHCA) => h.id === hcaId);
+    if (!hca) {
+      logger.error(`HCA ${hcaId} not found on node ${nodeId}`);
+      return;
+    }
+
+    const port = hca.ports.find((p) => p.portNumber === portNumber);
+    if (!port) {
+      logger.error(`Port ${portNumber} not found on HCA ${hcaId}`);
+      return;
+    }
+
+    // Apply updates
+    Object.assign(port, updates);
+
+    // Track mutation
+    this.recordMutation({
+      type: "hca-update",
+      timestamp: Date.now(),
+      nodeId,
+      hcaId,
+      portNumber,
+      data: updates,
+      command,
+      description: `Updated HCA ${hcaId} port ${portNumber} on ${nodeId}`,
     });
   }
 
@@ -158,7 +257,7 @@ export class ScenarioContext {
 
     node.healthStatus = health;
 
-    this.mutations.push({
+    this.recordMutation({
       type: "node-health",
       timestamp: Date.now(),
       nodeId,
@@ -193,7 +292,7 @@ export class ScenarioContext {
     }
     gpu.xidErrors.push(error);
 
-    this.mutations.push({
+    this.recordMutation({
       type: "xid-error",
       timestamp: Date.now(),
       nodeId,
@@ -231,7 +330,7 @@ export class ScenarioContext {
       gpu.migInstances = []; // Empty array instead of undefined
     }
 
-    this.mutations.push({
+    this.recordMutation({
       type: "mig-mode",
       timestamp: Date.now(),
       nodeId,
@@ -267,7 +366,7 @@ export class ScenarioContext {
       node.slurmReason = reason;
     }
 
-    this.mutations.push({
+    this.recordMutation({
       type: "slurm-state",
       timestamp: Date.now(),
       nodeId,
@@ -294,7 +393,7 @@ export class ScenarioContext {
 
     this.isolatedCluster.nodes.push(node);
 
-    this.mutations.push({
+    this.recordMutation({
       type: "node-add",
       timestamp: Date.now(),
       nodeId: node.id,
@@ -355,6 +454,10 @@ export class ScenarioContext {
             powerDraw: gpu.powerLimit * 0.15,
             temperature: 35 + Math.random() * 10,
             allocatedJobId: undefined,
+            faultPins: gpu.faultPins && {
+              ...gpu.faultPins,
+              utilization: undefined,
+            },
           };
           this.updateGPU(node.id, gpu.id, updates);
         }
@@ -363,21 +466,26 @@ export class ScenarioContext {
   }
 
   /**
-   * Get all mutations that have been applied
+   * Get recent mutations that have been applied, bounded to the most recent
+   * MAX_RETAINED_MUTATIONS (older entries are dropped; see `recordMutation`).
    */
   getMutations(): StateChange[] {
     return [...this.mutations];
   }
 
   /**
-   * Get mutation count
+   * Get the total mutation count. This is a monotonically increasing
+   * counter of every mutation ever recorded — it does NOT reflect the size
+   * of the (bounded) retained `mutations` array, so polling consumers keep
+   * detecting change even after the retained history is capped.
    */
   getMutationCount(): number {
-    return this.mutations.length;
+    return this.mutationCount;
   }
 
   /**
-   * Apply all mutations to the global state
+   * Apply recently-retained mutations to the global state (bounded to the
+   * most recent MAX_RETAINED_MUTATIONS; see `recordMutation`).
    * Used when we want to merge scenario changes back
    */
   applyToGlobalState(): void {
@@ -394,6 +502,17 @@ export class ScenarioContext {
         case "gpu-update":
           if (mutation.nodeId !== undefined && mutation.gpuId !== undefined) {
             store.updateGPU(mutation.nodeId, mutation.gpuId, mutation.data);
+          }
+          break;
+
+        case "hca-update":
+          if (mutation.nodeId !== undefined) {
+            store.updateHCA(
+              mutation.nodeId,
+              mutation.hcaId,
+              mutation.portNumber,
+              mutation.data,
+            );
           }
           break;
 
@@ -451,6 +570,7 @@ export class ScenarioContext {
     const store = useSimulationStore.getState();
     this.isolatedCluster = structuredClone(store.cluster);
     this.mutations = [];
+    this.mutationCount = 0;
     this.eventLog = new EventLog();
     logger.debug(`Reset scenario context ${this.scenarioId}`);
   }
@@ -542,11 +662,10 @@ export class ScenarioContext {
    * default if not set, matching real systemd behavior where most services
    * are running unless explicitly marked otherwise by a scenario.
    */
-  getServiceState(
-    nodeId: string,
-    serviceName: string,
-  ): "active" | "inactive" {
-    return this.serviceStates.get(this.serviceKey(nodeId, serviceName)) ?? "active";
+  getServiceState(nodeId: string, serviceName: string): "active" | "inactive" {
+    return (
+      this.serviceStates.get(this.serviceKey(nodeId, serviceName)) ?? "active"
+    );
   }
 
   /**

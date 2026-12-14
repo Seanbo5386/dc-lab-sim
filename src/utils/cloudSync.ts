@@ -38,13 +38,19 @@ export async function fetchCloudProgress(): Promise<CloudProgressData | null> {
   try {
     const session = await fetchAuthSession();
     const userId = session.tokens?.idToken?.payload?.sub;
-    if (!userId) return null;
+    if (!userId) throw new Error("No authenticated user for progress sync");
 
     const result = await client.models.UserProgress.get({
       id: userId as string,
     });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const record = (result as any)?.data;
+    if (result?.errors?.length || result?.data === undefined)
+      throw new Error("Failed to read cloud progress");
+    const record = result.data as unknown as {
+      simulationData?: string;
+      learningProgress?: string;
+      learningData?: string;
+      lastSyncedAt?: string;
+    } | null;
     if (!record) return null;
 
     return {
@@ -61,7 +67,7 @@ export async function fetchCloudProgress(): Promise<CloudProgressData | null> {
     };
   } catch (err) {
     logger.error("Failed to fetch progress:", err);
-    return null;
+    throw err;
   }
 }
 
@@ -76,7 +82,7 @@ export async function saveCloudProgress(
   try {
     const session = await fetchAuthSession();
     const userId = session.tokens?.idToken?.payload?.sub;
-    if (!userId) return;
+    if (!userId) throw new Error("No authenticated user for progress sync");
 
     const now = new Date().toISOString();
     const payload = {
@@ -91,13 +97,13 @@ export async function saveCloudProgress(
     const existResult = await client.models.UserProgress.get({
       id: userId as string,
     });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const existing = (existResult as any)?.data;
-    if (existing) {
-      await client.models.UserProgress.update(payload);
-    } else {
-      await client.models.UserProgress.create(payload);
-    }
+    if (existResult?.errors?.length || existResult?.data === undefined)
+      throw new Error("Failed to read cloud progress");
+    const saved = existResult.data
+      ? await client.models.UserProgress.update(payload)
+      : await client.models.UserProgress.create(payload);
+    if (!saved?.data || saved.errors?.length)
+      throw new Error("Failed to write cloud progress");
   } catch (err) {
     logger.error("Failed to save progress:", err);
     throw err;

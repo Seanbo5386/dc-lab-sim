@@ -7,6 +7,7 @@ import {
 import type { DGXNode } from "@/types/hardware";
 import type { SeedJob } from "@/types/scenarios";
 import { getHardwareSpecs, type SystemType } from "@/data/hardwareSpecs";
+import { compressHostlist } from "@/simulation/compressHostlist";
 
 function getGresGpuType(systemType: SystemType): string {
   const gpuModelMap: Record<SystemType, string> = {
@@ -55,7 +56,6 @@ interface SlurmJob {
 export class SlurmSimulator extends BaseSimulator {
   private jobs: SlurmJob[] = [];
   private nextJobId = 1000;
-  private currentCommand = "slurm";
 
   constructor() {
     super();
@@ -130,9 +130,17 @@ export class SlurmSimulator extends BaseSimulator {
     return 0;
   }
 
+  /**
+   * NOTE: "slurm" names the simulator, not a real command — there is no
+   * `slurm` entry in the definition registry. Every method that reaches the
+   * registry (parseWithSchema/validateFlagsWithRegistry/getHelpFromRegistry)
+   * must therefore pass its own subcommand name explicitly; relying on this
+   * fallback silently drops to heuristic flag parsing, where a boolean flag
+   * swallows the token after it.
+   */
   getMetadata(): SimulatorMetadata {
     return {
-      name: this.currentCommand,
+      name: "slurm",
       version: "23.02.6",
       description: "Slurm Workload Manager",
       commands: [],
@@ -145,9 +153,9 @@ export class SlurmSimulator extends BaseSimulator {
     );
   }
 
-  private getNode(context: CommandContext) {
-    return this.resolveNode(context);
-  }
+  // Note: a private getNode() wrapper used to live here; its only caller was
+  // the old always-succeeds executeSrun (removed in SIM-21), so it was deleted
+  // to keep the noUnusedLocals typecheck clean.
 
   private getAllNodes(context: CommandContext) {
     return this.resolveAllNodes(context);
@@ -201,7 +209,13 @@ export class SlurmSimulator extends BaseSimulator {
 
   // sinfo - Show partition and node information
   executeSinfo(parsed: ParsedCommand, context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(
+      parsed.raw.replace(
+        /(^|\s)-([Nel]{2,})(?=\s|$)/g,
+        (_, prefix, flags: string) => prefix + "-" + flags.split("").join(" -"),
+      ),
+      "sinfo",
+    );
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       return (
@@ -305,8 +319,7 @@ export class SlurmSimulator extends BaseSimulator {
       } else {
         // Default format if we don't recognize it
         output = "PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST\n";
-        output +=
-          "gpu       up     infinite   8      idle  dgx-00,dgx-01,dgx-02,dgx-03,dgx-04,dgx-05,dgx-06,dgx-07\n";
+        output += "gpu       up     infinite   8      idle  dgx-[00-07]\n";
       }
 
       return { output, exitCode: 0 };
@@ -384,45 +397,26 @@ export class SlurmSimulator extends BaseSimulator {
       "STATE".padEnd(COL_STATE) +
       "NODELIST\n";
 
-    const idleNodes = nodes.filter((n) => n.slurmState === "idle");
-    const allocNodes = nodes.filter((n) => n.slurmState === "alloc");
-    const drainNodes = nodes.filter((n) => n.slurmState === "drain");
+    const stateRows: Array<{ state: "idle" | "alloc" | "drain" | "down" }> = [
+      { state: "idle" },
+      { state: "alloc" },
+      { state: "drain" },
+      { state: "down" },
+    ];
 
-    if (idleNodes.length > 0) {
-      const nodelist = idleNodes.map((n) => n.id).join(",");
+    stateRows.forEach(({ state }) => {
+      const stateNodes = nodes.filter((n) => n.slurmState === state);
+      if (stateNodes.length === 0) return;
+      const nodelist = compressHostlist(stateNodes.map((n) => n.id));
       output +=
         "gpu".padEnd(COL_PARTITION) +
         "up".padEnd(COL_AVAIL) +
         "infinite".padEnd(COL_TIMELIMIT) +
-        idleNodes.length.toString().padEnd(COL_NODES) +
-        "idle".padEnd(COL_STATE) +
+        stateNodes.length.toString().padEnd(COL_NODES) +
+        state.padEnd(COL_STATE) +
         nodelist +
         "\n";
-    }
-
-    if (allocNodes.length > 0) {
-      const nodelist = allocNodes.map((n) => n.id).join(",");
-      output +=
-        "gpu".padEnd(COL_PARTITION) +
-        "up".padEnd(COL_AVAIL) +
-        "infinite".padEnd(COL_TIMELIMIT) +
-        allocNodes.length.toString().padEnd(COL_NODES) +
-        "alloc".padEnd(COL_STATE) +
-        nodelist +
-        "\n";
-    }
-
-    if (drainNodes.length > 0) {
-      const nodelist = drainNodes.map((n) => n.id).join(",");
-      output +=
-        "gpu".padEnd(COL_PARTITION) +
-        "up".padEnd(COL_AVAIL) +
-        "infinite".padEnd(COL_TIMELIMIT) +
-        drainNodes.length.toString().padEnd(COL_NODES) +
-        "drain".padEnd(COL_STATE) +
-        nodelist +
-        "\n";
-    }
+    });
 
     return { output, exitCode: 0 };
   }
@@ -432,7 +426,7 @@ export class SlurmSimulator extends BaseSimulator {
     parsed: ParsedCommand,
     _context: CommandContext,
   ): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "squeue");
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       return (
@@ -771,7 +765,7 @@ export class SlurmSimulator extends BaseSimulator {
     parsed: ParsedCommand,
     context: CommandContext,
   ): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "scontrol");
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       return (
@@ -833,7 +827,21 @@ export class SlurmSimulator extends BaseSimulator {
           output += `   NodeAddr=${node.id} NodeHostName=${node.hostname} Version=23.02.6\n`;
           output += `   OS=Linux 5.15.0-91-generic #101-Ubuntu SMP x86_64\n`;
           output += `   RealMemory=${node.ramTotal * 1024} AllocMem=${allocMem} FreeMem=${(node.ramTotal - node.ramUsed) * 1024} Sockets=${sockets} Boards=1\n`;
-          output += `   State=${node.slurmState.toUpperCase()}${node.slurmState === "drain" ? "+DRAIN" : ""} ThreadsPerCore=1 TmpDisk=0 Weight=1 Owner=N/A MCS_label=N/A\n`;
+          // Real Slurm reports a base state (IDLE/ALLOCATED/DOWN) plus an
+          // orthogonal DRAIN flag (e.g. "IDLE+DRAIN"), never a bare state
+          // name doubled as its own flag. This sim's node model only
+          // tracks a single slurmState value where "drain" already means
+          // the node has no running jobs, so the base word for a draining
+          // node is always IDLE here (ALLOCATED+DRAIN cannot occur in
+          // this data model).
+          const scontrolStateWord: Record<DGXNode["slurmState"], string> = {
+            idle: "IDLE",
+            alloc: "ALLOCATED",
+            drain: "IDLE",
+            down: "DOWN",
+          };
+          const scontrolState = `${scontrolStateWord[node.slurmState]}${node.slurmState === "drain" ? "+DRAIN" : ""}`;
+          output += `   State=${scontrolState} ThreadsPerCore=1 TmpDisk=0 Weight=1 Owner=N/A MCS_label=N/A\n`;
           output += `   Partitions=gpu\n`;
           const now = new Date();
           // Boot time between 10 and 40 days ago
@@ -940,7 +948,7 @@ export class SlurmSimulator extends BaseSimulator {
           "   DefaultTime=NONE DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO\n";
         output +=
           "   MaxNodes=UNLIMITED MaxTime=UNLIMITED MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED MaxCPUsPerSocket=UNLIMITED\n";
-        output += `   Nodes=dgx-[00-${(nodes.length - 1).toString().padStart(2, "0")}]\n`;
+        output += `   Nodes=${compressHostlist(nodes.map((n) => n.id))}\n`;
         output +=
           "   PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO\n";
         output += "   OverTimeLimit=NONE PreemptMode=OFF\n";
@@ -1010,6 +1018,12 @@ export class SlurmSimulator extends BaseSimulator {
         );
       }
 
+      if ((state === "drain" || state === "down") && !reason) {
+        return this.createError(
+          'Error: A Reason must be specified when setting State=DRAIN or State=DOWN (e.g. Reason="Scheduled maintenance")',
+        );
+      }
+
       const nodes = this.resolveAllNodes(context);
       const node = nodes.find((n) => n.id === nodeName);
 
@@ -1046,7 +1060,7 @@ export class SlurmSimulator extends BaseSimulator {
 
   // sbatch - Submit batch job
   executeSbatch(parsed: ParsedCommand, context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "sbatch");
     // Handle --help or bare "help" argument
     if (
       this.hasAnyFlag(parsed, ["help"]) ||
@@ -1067,11 +1081,17 @@ export class SlurmSimulator extends BaseSimulator {
     const flagError = this.validateFlagsWithRegistry(parsed, "sbatch");
     if (flagError) return flagError;
 
-    if (parsed.positionalArgs.length === 0 && parsed.subcommands.length === 0) {
+    const wrapped = this.getFlagString(parsed, ["wrap"]);
+    if (
+      !wrapped &&
+      parsed.positionalArgs.length === 0 &&
+      parsed.subcommands.length === 0
+    ) {
       return this.createError("Error: Batch script not specified");
     }
 
-    const scriptPath = parsed.positionalArgs[0] || parsed.subcommands[0];
+    const scriptPath =
+      wrapped || parsed.positionalArgs[0] || parsed.subcommands[0];
     const jobId = this.nextJobId++;
 
     // Parse all job options
@@ -1090,21 +1110,18 @@ export class SlurmSimulator extends BaseSimulator {
     const dependency = this.getFlagString(parsed, ["d", "dependency"]);
     const arraySpec = this.getFlagString(parsed, ["array"]);
 
-    // Parse GPU count from gres or gpus flag
-    const gresValue = this.getFlagString(parsed, ["gres"]);
-    let gpuCount = 0;
-    if (gresValue && gresValue.includes("gpu")) {
-      // Handle formats: gpu:4, gpu:h100:4, gpu:h100:8(S:0-1)
-      const match = gresValue.match(/gpu(?::[a-z0-9]+)?:(\d+)/i);
-      if (match) gpuCount = parseInt(match[1]);
+    const gpuCount = this.gpuRequest(parsed, nodesCount, ntasks);
+    if (!gpuCount) return this.createError("Invalid GPU request");
+
+    if (
+      this.resolveAllNodes(context).filter(
+        (n) => n.gpus.length >= Math.ceil(gpuCount / nodesCount),
+      ).length < nodesCount
+    ) {
+      return this.createError(
+        "sbatch: error: Requested node configuration is not available",
+      );
     }
-    const gpusFlagValue = this.getFlagNumber(parsed, ["gpus"], 0);
-    const gpusPerNode = this.getFlagNumber(parsed, ["gpus-per-node"], 0);
-    const gpusPerTask = this.getFlagNumber(parsed, ["gpus-per-task"], 0);
-    if (gpusFlagValue > 0) gpuCount = gpusFlagValue;
-    if (gpusPerNode > 0) gpuCount = gpusPerNode * nodesCount;
-    if (gpusPerTask > 0) gpuCount = gpusPerTask * ntasks;
-    if (gpuCount === 0) gpuCount = 1; // Default to 1 GPU
 
     // Validate dependency if specified
     let dependencyValid = true;
@@ -1197,22 +1214,25 @@ export class SlurmSimulator extends BaseSimulator {
         const currentJob = this.jobs.find((j) => j.jobId === jobId);
         if (!currentJob || currentJob.state !== "PENDING") return;
 
-        const cluster = this.resolveCluster(context);
-        if (!cluster?.nodes) return;
-        const nodes = cluster.nodes;
-        const availableNode = nodes.find((n) => n.slurmState === "idle");
-
-        if (availableNode) {
+        const selected = this.selectNodes(context, nodesCount, gpuCount);
+        if (selected.length) {
           currentJob.state = "RUNNING";
-          currentJob.nodelist = availableNode.id;
+          currentJob.nodelist = selected.map((node) => node.id).join(",");
           currentJob.startTime = new Date();
           currentJob.reasonPending = undefined;
 
           // Allocate GPUs with utilization update (cross-tool sync via StateMutator)
           const mutator = this.resolveMutator(context);
-          const gpuIds = availableNode.gpus.slice(0, gpuCount).map((g) => g.id);
-          mutator.allocateGPUsForJob(availableNode.id, gpuIds, jobId, 85);
-          mutator.setSlurmState(availableNode.id, "alloc");
+          selected.forEach((node, index) => {
+            const count =
+              Math.floor(gpuCount / nodesCount) +
+              (index < gpuCount % nodesCount ? 1 : 0);
+            const gpuIds = this.freeGPUs(node)
+              .slice(0, count)
+              .map((g) => g.id);
+            mutator.allocateGPUsForJob(node.id, gpuIds, jobId, 85);
+            mutator.setSlurmState(node.id, "alloc");
+          });
         } else {
           currentJob.reasonPending = "Resources";
         }
@@ -1228,9 +1248,58 @@ export class SlurmSimulator extends BaseSimulator {
     return this.createSuccess(output);
   }
 
-  // srun - Run job interactively
+  private freeGPUs(node: DGXNode) {
+    return node.gpus.filter(
+      (g) =>
+        g.allocatedJobId === undefined &&
+        !g.xidErrors?.some((x) => x.code === 79),
+    );
+  }
+
+  private selectNodes(
+    context: CommandContext,
+    count: number,
+    gpus: number,
+  ): DGXNode[] {
+    const selected = this.resolveAllNodes(context)
+      .filter(
+        (n) =>
+          n.slurmState === "idle" &&
+          this.freeGPUs(n).length >= Math.ceil(gpus / count),
+      )
+      .slice(0, count);
+    return selected.length === count ? selected : [];
+  }
+
+  private gpuRequest(
+    parsed: ParsedCommand,
+    nodes: number,
+    tasks: number,
+  ): number {
+    if (
+      !Number.isSafeInteger(nodes) ||
+      nodes < 1 ||
+      !Number.isSafeInteger(tasks) ||
+      tasks < 1
+    )
+      return 0;
+    const gres = this.getFlagString(parsed, ["gres"]);
+    const match = gres.match(/^gpu(?::[a-z0-9_-]+)?:(\d+)$/i);
+    if (parsed.flags.has("gres") && !match) return 0;
+    let count = match ? Number(match[1]) * nodes : 1;
+    for (const [flag, multiplier] of [
+      ["gpus", 1],
+      ["gpus-per-node", nodes],
+      ["gpus-per-task", tasks],
+    ] as const) {
+      if (parsed.flags.has(flag))
+        count = Number(this.getFlagString(parsed, [flag])) * multiplier;
+    }
+    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+  }
+
   executeSrun(parsed: ParsedCommand, context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "srun");
     // Handle --help or bare "help" argument
     if (
       this.hasAnyFlag(parsed, ["help"]) ||
@@ -1251,9 +1320,26 @@ export class SlurmSimulator extends BaseSimulator {
     const flagError = this.validateFlagsWithRegistry(parsed, "srun");
     if (flagError) return flagError;
 
-    const gpuCount = this.getFlagNumber(parsed, ["gpus"], 1);
+    const nodesRequested = this.getFlagNumber(parsed, ["N", "nodes"], 1);
+    const ntasks = this.getFlagNumber(parsed, ["n", "ntasks"], 1);
+    const gpuCount = this.gpuRequest(parsed, nodesRequested, ntasks);
+    if (!gpuCount) return this.createError("srun: error: Invalid GPU request");
     const containerImage = this.getFlagString(parsed, ["container-image"]);
 
+    if (parsed.flags.has("container-image") && !containerImage)
+      return this.createError("srun: error: Missing container image");
+    const chosenNodes = this.selectNodes(context, nodesRequested, gpuCount);
+
+    if (chosenNodes.length === 0) {
+      return {
+        output:
+          "srun: error: Unable to allocate resources: Requested node configuration is not available\n",
+        exitCode: 1,
+      };
+    }
+    const firstNode = chosenNodes[0];
+
+    const jobId = this.nextJobId++;
     let output = "";
 
     if (containerImage) {
@@ -1261,27 +1347,59 @@ export class SlurmSimulator extends BaseSimulator {
       output += `srun: Container ready\n`;
     }
 
-    output += `srun: job ${this.nextJobId} queued and waiting for resources\n`;
-    output += `srun: job ${this.nextJobId} has been allocated resources\n`;
+    output += `srun: job ${jobId} queued and waiting for resources\n`;
+    output += `srun: job ${jobId} has been allocated resources\n`;
 
-    // Find command to run in positional args
-    if (parsed.positionalArgs.length > 0) {
-      const command = parsed.positionalArgs.join(" ");
+    // The executable can land in either bucket depending on whether a flag
+    // schema was available: without one, a flag ends subcommand parsing and
+    // "srun --gres=gpu:1 nvidia-smi" leaves nvidia-smi positional; with one,
+    // flags and subcommands interleave and it lands in subcommands instead.
+    // Subcommands are always a prefix (the parser stops filling them the
+    // moment it writes a positional), so concatenating preserves input order.
+    // sbatch and scancel already read both buckets; this matches them.
+    const command = [...parsed.subcommands, ...parsed.positionalArgs].join(" ");
 
-      if (command === "nvidia-smi" || command.includes("nvidia-smi")) {
-        const node = this.getNode(context);
-        if (node) {
-          output += "\n";
-          output += `Allocated ${gpuCount} GPU(s) from ${node.id}\n`;
-          output += `GPU 0: ${node.gpus[0].name}\n`;
-        }
+    if (command.includes("nvidia-smi")) {
+      output += "\n";
+      if (chosenNodes.length > 1) {
+        output += `Allocated ${gpuCount} GPU(s) across ${chosenNodes.length} nodes: ${compressHostlist(chosenNodes.map((n) => n.id))}\n`;
       } else {
-        output += `\nExecuting: ${command}\n`;
-        output += `Job completed successfully\n`;
+        output += `Allocated ${gpuCount} GPU(s) from ${firstNode.id}\n`;
       }
+      output += `GPU 0: ${this.freeGPUs(firstNode)[0].name}\n`;
+    } else if (command) {
+      output += `\nExecuting: ${command}\n`;
+      output += `Job completed successfully\n`;
     }
 
-    this.nextJobId++;
+    // srun blocks in the foreground and releases its node the moment the
+    // command finishes -- there's no later point at which anything else
+    // in this sim would observe it as still running. It's recorded here
+    // so a subsequent squeue in the same session shows real job history
+    // instead of nothing at all (SIM-21).
+    const job: SlurmJob = {
+      jobId,
+      partition: this.getFlagString(parsed, ["p", "partition"]) || "gpu",
+      name: command.split(" ")[0] || "interactive",
+      user: "root",
+      state: "COMPLETED",
+      time: "0:00",
+      timeLimit: "infinite",
+      nodes: chosenNodes.length,
+      nodelist: compressHostlist(chosenNodes.map((n) => n.id)),
+      cpus: this.getFlagNumber(parsed, ["c", "cpus-per-task"], 1),
+      gpus: gpuCount,
+      memory: this.getFlagString(parsed, ["mem"]) || "16G",
+      submitTime: new Date(),
+      startTime: new Date(),
+      endTime: new Date(),
+      priority: 1000 + Math.floor(Math.random() * 100),
+      account: "default",
+      qos: "normal",
+      workDir: "/home/root",
+      command: command || "(interactive)",
+    };
+    this.jobs.push(job);
 
     return { output, exitCode: 0 };
   }
@@ -1291,7 +1409,7 @@ export class SlurmSimulator extends BaseSimulator {
     parsed: ParsedCommand,
     context: CommandContext,
   ): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "scancel");
     // Handle --help or bare "help" argument
     if (
       this.hasAnyFlag(parsed, ["help"]) ||
@@ -1331,12 +1449,21 @@ export class SlurmSimulator extends BaseSimulator {
       // Deallocate GPUs (cross-tool sync via StateMutator)
       const mutator = this.resolveMutator(context);
       mutator.deallocateGPUsForJob(job.jobId);
-      mutator.setSlurmState(job.nodelist, "idle");
+      const assigned = job.nodelist.split(",");
+      for (const node of this.resolveAllNodes(context)) {
+        if (assigned.includes(node.id) && node.slurmState === "alloc")
+          mutator.setSlurmState(node.id, "idle");
+      }
     }
 
     this.jobs.splice(jobIdx, 1);
 
-    return this.createSuccess(`scancel: Terminating job ${jobId}`);
+    // Real scancel is silent on success; the confirmation line only
+    // appears with -v/--verbose (SIM-28).
+    const verbose = this.hasAnyFlag(parsed, ["v", "verbose"]);
+    return verbose
+      ? this.createSuccess(`scancel: Terminating job ${jobId}`)
+      : { output: "", exitCode: 0 };
   }
 
   // sacctmgr - Accounting management
@@ -1344,7 +1471,7 @@ export class SlurmSimulator extends BaseSimulator {
     parsed: ParsedCommand,
     _context: CommandContext,
   ): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "sacctmgr");
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       let output = "Usage: sacctmgr [COMMAND] [OPTIONS]\n\n";
@@ -1564,7 +1691,7 @@ export class SlurmSimulator extends BaseSimulator {
 
   // sacct - Job accounting
   executeSacct(parsed: ParsedCommand, _context: CommandContext): CommandResult {
-    parsed = this.parseWithSchema(parsed.raw);
+    parsed = this.parseWithSchema(parsed.raw, "sacct");
     // Handle --help
     if (this.hasAnyFlag(parsed, ["help"])) {
       return (

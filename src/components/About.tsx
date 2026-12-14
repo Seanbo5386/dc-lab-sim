@@ -15,9 +15,22 @@ import {
 
 const CHANGELOG = [
   {
+    version: "v1.7.0",
+    title: "Simulation Realism Overhaul",
+    current: true,
+    highlights: [
+      "Live GPU metrics now follow your active mission. Memory pressure, stalled jobs and power faults remain visible while you investigate.",
+      "Power limits affect temperatures and clock speeds. Heavy load can trigger thermal shutdown, and a power cycle clears the underlying heat fault.",
+      "NCCL accounts for MPI ranks and failed InfiniBand ports. HPL and GPU burn report offline GPUs instead of passing them.",
+      "InfiniBand adapters have unique fabric addresses. Use perfquery to inspect port counters and dcgmi health to set, fetch and clear watches.",
+      "Slurm checks GPU requests per node, displays down nodes and accepts commands such as srun --gres=gpu:1 nvidia-smi -L.",
+      "Review Mistakes and Weak Area Focus use your exam history. Timed exams submit at zero, and leaving an exam asks before discarding answers.",
+      "Progress saves while the simulation runs. Knowledge checks wait for Continue, and terminal history and keyboard focus stay stable.",
+    ],
+  },
+  {
     version: "v1.6.1",
     title: "Security & Review Hardening",
-    current: true,
     highlights: [
       "Terminal input hardening: echo strips ANSI/control sequences, pipe chains reject empty segments and unknown filter stages, and a malformed pipeline is rejected before any command runs so it cannot apply side effects",
       "Command parser treats a negative number following a value flag as that flag's value (nvidia-smi -i -5) instead of a malformed option",

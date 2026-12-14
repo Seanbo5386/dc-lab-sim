@@ -11,6 +11,10 @@ import { MetricsSimulator } from "@/utils/metricsSimulator";
 import { useSimulationStore } from "@/store/simulationStore";
 import { shallowCompareGPU, shallowCompareHCAs } from "@/utils/shallowCompare";
 import { scenarioContextManager } from "@/store/scenarioContext";
+import {
+  resolveEffectiveCluster,
+  resolveEffectiveMutator,
+} from "@/utils/effectiveState";
 import type { ThresholdEvent } from "@/simulation/clusterPhysicsEngine";
 import type {
   ClusterEventInput,
@@ -80,32 +84,77 @@ export function useMetricsSimulation(isRunning: boolean): void {
     if (isRunning) {
       simulator.start((updater) => {
         const store = useSimulationStore.getState();
+        // Tick whichever cluster the learner is actually looking at: the
+        // active ScenarioContext's isolated cluster (mission/incident/free
+        // sandbox) when one exists, otherwise the global dashboard cluster.
+        // Previously this always ticked the global cluster even while a
+        // scenario was active, so sandbox GPUs never moved (PHYS-4) and
+        // Apply Workload's one-shot values never converged.
+        const targetCluster = resolveEffectiveCluster(store.cluster);
+        const mutator = resolveEffectiveMutator();
+        const isTickingScenario = targetCluster !== store.cluster;
 
         // Build gpuUuid -> nodeId mapping for threshold event routing.
         // Keyed on uuid (not gpu.id) because gpu.id is node-local and repeats
         // across nodes — keying on it would collide and misroute events.
+        // Built from targetCluster (whichever cluster is actually ticked) so
+        // events describe the same cluster they're routed into (PHYS-14) —
+        // previously this was always built from the global cluster even when
+        // a scenario's cluster was the one that mattered.
         const gpuToNode = new Map<string, string>();
 
-        store.cluster.nodes.forEach((node) => {
-          const updated = updater({ gpus: node.gpus, hcas: node.hcas });
+        // Publish one immutable snapshot for all GPUs and HCAs. Each store
+        // mutation serializes the entire cluster for persistence.
+        const nodes = targetCluster.nodes.map((node) => {
+          const updated = updater({
+            gpus: node.gpus,
+            hcas: node.hcas,
+            slurmState: node.slurmState,
+          });
 
           // Track GPU-to-node mapping for threshold events
           for (const gpu of node.gpus) {
             gpuToNode.set(gpu.uuid, node.id);
           }
 
-          // Update GPUs - use shallow comparison for better performance
+          if (!isTickingScenario) {
+            const changed = updated.gpus.some(
+              (gpu, i) => !shallowCompareGPU(gpu, node.gpus[i]),
+            );
+            if (!changed && shallowCompareHCAs(updated.hcas, node.hcas))
+              return node;
+            return { ...node, ...updated };
+          }
+
+          // Sandboxes track individual mutations in their own event history.
           updated.gpus.forEach((gpu, idx) => {
             if (!shallowCompareGPU(gpu, node.gpus[idx])) {
-              store.updateGPU(node.id, gpu.id, gpu);
+              mutator.updateGPU(node.id, gpu.id, gpu);
             }
           });
 
-          // Update HCAs (InfiniBand port errors) - use shallow comparison
           if (!shallowCompareHCAs(updated.hcas, node.hcas)) {
-            store.updateHCAs(node.id, updated.hcas);
+            updated.hcas.forEach((hca, hcaIdx) => {
+              hca.ports.forEach((port, portIdx) => {
+                if (port !== node.hcas[hcaIdx]?.ports[portIdx]) {
+                  mutator.updateHCA(node.id, hca.id, port.portNumber, {
+                    xmitDataBytes: port.xmitDataBytes,
+                    rcvDataBytes: port.rcvDataBytes,
+                    xmitPkts: port.xmitPkts,
+                    rcvPkts: port.rcvPkts,
+                  });
+                }
+              });
+            });
           }
+          return node;
         });
+        if (
+          !isTickingScenario &&
+          nodes.some((node, i) => node !== targetCluster.nodes[i])
+        ) {
+          store.setCluster({ ...targetCluster, nodes });
+        }
 
         // Consume threshold events once per tick (after all nodes processed)
         const thresholdEvents = simulator

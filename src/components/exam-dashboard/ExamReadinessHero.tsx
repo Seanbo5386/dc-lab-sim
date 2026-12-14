@@ -51,6 +51,7 @@ export function ExamReadinessHero() {
 
   // Full exam attempts (pass threshold: 70%)
   for (const a of examAttempts) {
+    if (!Number.isFinite(a?.percentage)) continue;
     allAttempts.push({ percentage: a.percentage, passed: a.percentage >= 70 });
   }
   // Gauntlet attempts (pass threshold: 70%)

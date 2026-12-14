@@ -8,6 +8,11 @@ import { useSimulationStore } from "@/store/simulationStore";
 import { narrativeToScenario } from "./narrativeAdapter";
 import { createDGXNode } from "./clusterFactory";
 import { logger } from "@/utils/logger";
+import {
+  getRatedTDP,
+  clampFaultTargetTemp,
+  heatWattsFraction,
+} from "@/simulation/clusterPhysicsEngine";
 
 // Cache for loaded scenarios
 let scenarioCache: Map<string, Scenario> | null = null;
@@ -48,7 +53,31 @@ export async function loadScenarioFromFile(
 ): Promise<Scenario | null> {
   try {
     const cache = await ensureCache();
-    return cache.get(scenarioId) || null;
+    const scenario = cache.get(scenarioId);
+    if (!scenario) return null;
+    // Resolve the actual adapter when launching, including after an architecture switch.
+    const token = "{{HCA_DEVICE}}";
+    if (
+      !scenario.steps.some((step) =>
+        step.expectedCommands?.some((cmd) => cmd.includes(token)),
+      )
+    )
+      return scenario;
+    const path =
+      useSimulationStore.getState().cluster.nodes[0]?.hcas[0]?.devicePath;
+    if (!path) return scenario;
+    const resolve = (cmd: string) => cmd.replace(token, path);
+    return {
+      ...scenario,
+      steps: scenario.steps.map((step) => ({
+        ...step,
+        expectedCommands: step.expectedCommands?.map(resolve),
+        validationRules: step.validationRules?.map((rule) => ({
+          ...rule,
+          expectedCommands: rule.expectedCommands?.map(resolve),
+        })),
+      })),
+    };
   } catch (error) {
     logger.error("Error loading scenario:", error);
     return null;
@@ -140,10 +169,10 @@ export function applyScenarioFaults(faults: FaultInjectionConfig[]): void {
           store.updateGPU(nodeId, gpuId, {
             eccErrors: {
               singleBit: parameters?.singleBit || 10,
-              doubleBit: parameters?.doubleBit || 1,
+              doubleBit: parameters?.doubleBit ?? 1,
               aggregated: {
                 singleBit: parameters?.singleBit || 10,
-                doubleBit: parameters?.doubleBit || 1,
+                doubleBit: parameters?.doubleBit ?? 1,
               },
             },
           });
@@ -213,9 +242,21 @@ export function applyFaultsToContext(
 
       case "thermal":
         if (gpuId !== undefined) {
-          context.updateGPU(nodeId, gpuId, {
-            temperature: parameters?.targetTemp || 95,
-          });
+          const gpu = context.getGPU(nodeId, gpuId);
+          if (gpu) {
+            context.updateGPU(nodeId, gpuId, {
+              activeFaultHeatWatts:
+                getRatedTDP(gpu.name) *
+                heatWattsFraction(
+                  parameters?.allowShutdown === true
+                    ? (parameters?.targetTemp ?? 95)
+                    : clampFaultTargetTemp(
+                        parameters?.targetTemp ?? 95,
+                        gpu.name,
+                      ),
+                ),
+            });
+          }
         }
         break;
 
@@ -224,10 +265,10 @@ export function applyFaultsToContext(
           context.updateGPU(nodeId, gpuId, {
             eccErrors: {
               singleBit: parameters?.singleBit || 10,
-              doubleBit: parameters?.doubleBit || 1,
+              doubleBit: parameters?.doubleBit ?? 1,
               aggregated: {
                 singleBit: parameters?.singleBit || 10,
-                doubleBit: parameters?.doubleBit || 1,
+                doubleBit: parameters?.doubleBit ?? 1,
               },
             },
           });
@@ -253,16 +294,28 @@ export function applyFaultsToContext(
 
       case "power":
         if (gpuId !== undefined) {
+          const gpu = context.getGPU(nodeId, gpuId);
+          if (!gpu) break;
+          const powerDraw = parameters?.powerDraw ?? 700;
           context.updateGPU(nodeId, gpuId, {
-            powerDraw: parameters?.powerDraw || 700,
+            faultPins: { ...gpu.faultPins, powerDraw },
+            healthStatus: "Warning",
+            powerDraw: Math.min(gpu.powerLimit, powerDraw),
           });
         }
         break;
 
       case "memory-full":
         if (gpuId !== undefined) {
+          const gpu = context.getGPU(nodeId, gpuId);
+          if (!gpu) break;
+          const memoryUsed = Math.min(
+            gpu.memoryTotal,
+            parameters?.memoryUsed ?? 79000,
+          );
           context.updateGPU(nodeId, gpuId, {
-            memoryUsed: parameters?.memoryUsed || 79000,
+            faultPins: { ...gpu.faultPins, memoryUsed },
+            memoryUsed,
           });
         }
         break;
@@ -341,6 +394,7 @@ export function applyFaultsToContext(
               const gpu = context.getGPU(nId, gId);
               if (!gpu) continue;
               context.updateGPU(nId, gId, {
+                faultPins: { ...gpu.faultPins, utilization: targetUtil },
                 utilization: targetUtil,
                 memoryUsed: Math.floor(gpu.memoryTotal * (memPct / 100)),
                 powerDraw: gpu.powerLimit * (targetUtil > 0 ? 0.8 : 0.15),

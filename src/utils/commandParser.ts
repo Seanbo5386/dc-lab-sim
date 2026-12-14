@@ -301,6 +301,7 @@ function parseShortFlags(
 export function parse(
   cmdLine: string,
   flagSchema?: Map<string, boolean>,
+  stopAtExecutable = false,
 ): ParsedCommand {
   const trimmed = cmdLine.trim();
 
@@ -349,6 +350,10 @@ export function parse(
 
     // If we've stopped flag parsing or token doesn't look like a flag, treat as positional
     if (stopFlagParsing || !isFlag(token)) {
+      if (stopAtExecutable) {
+        positionalArgs.push(...rawArgs.slice(i));
+        break;
+      }
       if (
         parsingSubcommands &&
         !token.includes("=") &&

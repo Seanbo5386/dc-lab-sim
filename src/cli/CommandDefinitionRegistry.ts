@@ -1,4 +1,9 @@
-import type { CommandDefinition, CommandCategory, CommandOption, UsagePattern } from "./types";
+import type {
+  CommandDefinition,
+  CommandCategory,
+  CommandOption,
+  UsagePattern,
+} from "./types";
 import {
   CommandDefinitionLoader,
   getCommandDefinitionLoader,
@@ -276,40 +281,58 @@ export class CommandDefinitionRegistry {
    * true = takes a value, false = boolean flag.
    * Returns undefined if command not found.
    */
-  getFlagSchema(command: string): Map<string, boolean> | undefined {
+  getFlagSchema(
+    command: string,
+    subcommand?: string,
+  ): Map<string, boolean> | undefined {
     const def = this.getDefinitionSync(command);
     if (!def) return undefined;
 
     const schema = new Map<string, boolean>();
+    // Keys set by global_options are authoritative and must never be
+    // overwritten by a subcommand's flag definition (e.g. nvidia-smi's
+    // global -c/--compute-mode= takes a value, while the unrelated vgpu
+    // subcommand's -c/--capabilities is boolean — without this guard,
+    // whichever is processed last wins regardless of correctness).
+    // Reapply the selected subcommand last to disambiguate shared short flags.
+    const globalKeys = new Set<string>();
 
-    const processOptions = (options: CommandOption[]) => {
+    const processOptions = (options: CommandOption[], isGlobal: boolean) => {
       for (const opt of options) {
         const takesValue = !!opt.arguments;
+        const setIfAllowed = (key: string) => {
+          if (!isGlobal && globalKeys.has(key)) return;
+          schema.set(key, takesValue);
+          if (isGlobal) globalKeys.add(key);
+        };
 
         if (opt.short) {
-          schema.set(opt.short.replace(/^-+/, ''), takesValue);
+          setIfAllowed(opt.short.replace(/^-+/, ""));
         }
         if (opt.long) {
-          schema.set(opt.long.replace(/^-+/, '').replace(/=$/, ''), takesValue);
+          setIfAllowed(opt.long.replace(/^-+/, "").replace(/=$/, ""));
         }
         if (opt.flag) {
-          schema.set(opt.flag.replace(/^-+/, '').replace(/=$/, ''), takesValue);
+          setIfAllowed(opt.flag.replace(/^-+/, "").replace(/=$/, ""));
         }
       }
     };
 
     if (def.global_options) {
-      processOptions(def.global_options);
+      processOptions(def.global_options, true);
     }
 
     if (def.subcommands) {
       for (const sub of def.subcommands) {
         if (sub.options) {
-          processOptions(sub.options);
+          processOptions(sub.options, false);
         }
       }
     }
 
+    const active =
+      subcommand && def.subcommands?.find((sub) => sub.name === subcommand);
+    if (active && active.options) processOptions(active.options, false);
     return schema.size > 0 ? schema : undefined;
   }
 

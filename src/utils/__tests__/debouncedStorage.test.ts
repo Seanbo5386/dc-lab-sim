@@ -11,6 +11,26 @@ describe("createDebouncedStorage", () => {
     vi.useRealTimers();
   });
 
+  it("saves during continuous ticks and flushes the latest value when hidden", () => {
+    const storage = createDebouncedStorage(2000);
+    for (let i = 0; i < 11; i++) {
+      storage.setItem("sim", String(i));
+      vi.advanceTimersByTime(1000);
+    }
+    expect(Number(localStorage.getItem("sim"))).toBeGreaterThan(0);
+    storage.setItem("sim", "last");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(localStorage.getItem("sim")).toBe("last");
+    storage.setItem("sim", "blocked");
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("quota");
+      });
+    expect(() => vi.advanceTimersByTime(3000)).not.toThrow();
+    spy.mockRestore();
+  });
+
   it("should read from localStorage immediately", () => {
     localStorage.setItem("test-key", "stored-value");
     const storage = createDebouncedStorage(500);

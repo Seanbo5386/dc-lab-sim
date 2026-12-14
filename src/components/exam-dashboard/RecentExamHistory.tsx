@@ -38,15 +38,20 @@ export function RecentExamHistory({ maxItems = 5 }: RecentExamHistoryProps) {
   // Build unified history list
   const entries: HistoryEntry[] = [];
 
-  // Exams: stored newest-last in array, use index as sort key
+  // Legacy attempts have no timestamp and retain their stored order.
   examAttempts.forEach((attempt, idx) => {
+    if (
+      !Number.isFinite(attempt?.percentage) ||
+      !Number.isFinite(attempt.timeSpent)
+    )
+      return;
     entries.push({
       type: "exam",
       label: `Practice Exam #${idx + 1}`,
       score: attempt.percentage,
       passed: attempt.percentage >= 70,
       duration: attempt.timeSpent,
-      sortKey: idx, // higher index = more recent
+      sortKey: attempt.timestamp ?? idx,
     });
   });
 
