@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.1] - 2026-12-14
+
+### Fixed
+
+- Guided missions use the same argument checks as the command checklist. Help screens, failed commands and invalid pipelines no longer count toward later steps.
+- The XID 79 mission injects the fault before the kernel log check and accepts the expected DCGM diagnostic failure. Draining the node leaves the GPU fault visible for handoff.
+- The InfiniBand initialization mission starts MST before listing its devices.
+
 ## [1.7.0] - 2026-12-13
 
 ### Changed

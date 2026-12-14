@@ -28,6 +28,7 @@ import { useSimulationStore } from "@/store/simulationStore";
 import { scenarioContextManager } from "@/store/scenarioContext";
 import { logger } from "@/utils/logger";
 import { ScenarioValidator } from "@/utils/scenarioValidator";
+import { canCreditMissionCommand } from "@/utils/commandValidator";
 import { parse as parseCommand } from "@/utils/commandParser";
 import {
   handleInteractiveShellInput,
@@ -1227,6 +1228,11 @@ export const Terminal: React.FC<TerminalProps> = ({
       // Add to history (store the original, unexpanded form)
       currentContext.current.history.push(originalCmdLine);
 
+      // The simulated shell is already root. Keep the original input in history.
+      if (shellStateRef.current.mode === "bash") {
+        cmdLine = cmdLine.trim().replace(/^sudo\s+/, "");
+      }
+
       // Parse command
       const parts = cmdLine.trim().split(/\s+/);
       const command = parts[0];
@@ -1338,6 +1344,7 @@ export const Terminal: React.FC<TerminalProps> = ({
           const stageError = validatePipeStages(cmdLine);
           if (stageError) {
             result.output = stageError;
+            result.exitCode = 127;
           } else if (result.output && hasPipes(cmdLine)) {
             result.output = applyPipeFilters(result.output, cmdLine);
           }
@@ -1368,23 +1375,14 @@ export const Terminal: React.FC<TerminalProps> = ({
           const stepProgress = progress.steps[currentStepIndex];
 
           if (currentStep && stepProgress && !stepProgress.completed) {
-            // Record the command for hint tracking (except special commands)
+            // The terminal keeps the full history. Only successful commands
+            // and explicitly expected diagnostic failures count toward a step.
             if (
               command !== "hint" &&
-              command !== "clear" &&
-              command !== "help"
+              command !== "help" &&
+              canCreditMissionCommand(cmdLine, result, currentStep)
             ) {
               recordCommand(activeScenario.id, currentStep.id, cmdLine);
-            }
-
-            // Validate whenever the command is recognized (exitCode !== 127).
-            // Even if a simulator returns an error (exitCode 1), the user
-            // demonstrated the correct command knowledge.  The command tracker
-            // already recorded the full command line, so the validator can
-            // match it against expected commands regardless of exit status.
-            const commandFound = result.exitCode !== 127; // 127 = command not found
-
-            if (commandFound) {
               // Validate using ScenarioValidator
               const validationResult = ScenarioValidator.validateCommand(
                 cmdLine,
@@ -1417,6 +1415,12 @@ export const Terminal: React.FC<TerminalProps> = ({
                 );
                 term.writeln(progressBar);
               }
+            } else if (
+              result.exitCode !== 0 &&
+              command !== "hint" &&
+              command !== "help"
+            ) {
+              store.recordFailedAttempt(activeScenario.id, currentStep.id);
             }
           }
         }

@@ -42,6 +42,7 @@ export interface ValidationRule {
 
   /** If true, ALL expected commands must be executed before step completes */
   requireAllCommands?: boolean;
+  matchArguments?: boolean;
 
   /** List of expected commands (used when requireAllCommands is true) */
   expectedCommands?: string[];

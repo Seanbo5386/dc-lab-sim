@@ -8,6 +8,7 @@
 import type { ScenarioStep } from "@/types/scenarios";
 import type { CommandContext } from "@/types/commands";
 import type { ValidationRule, ValidationResult } from "@/types/validation";
+import { validateCommandExecuted } from "./commandValidator";
 
 /**
  * Expand $(command) shell substitutions to fixed values so that
@@ -208,6 +209,7 @@ export class ScenarioValidator {
           case "command-executed":
             type = "command";
             // Create flexible patterns for command matching
+            if (rule.matchArguments) break;
             if (commandsToValidate && commandsToValidate.length > 0) {
               const patterns = commandsToValidate.map((rawCmd) => {
                 const cmd = expandShellSubstitutions(rawCmd);
@@ -256,6 +258,7 @@ export class ScenarioValidator {
           weight: 1,
           // Preserve requireAllCommands flag from the JSON rule
           requireAllCommands: rule.requireAllCommands || false,
+          matchArguments: rule.matchArguments,
           // Use step.expectedCommands when requireAllCommands is true (what user sees in UI)
           expectedCommands: commandsToValidate,
         };
@@ -353,6 +356,25 @@ export class ScenarioValidator {
     allCommands: string[],
     output?: string,
   ): { ruleId: string; passed: boolean; message?: string } {
+    // Narrative steps and their command chips must agree. Older custom rules
+    // below can still use flexible tool/subcommand or regex matching.
+    if (rule.matchArguments && rule.expectedCommands?.length) {
+      const missing = rule.expectedCommands.filter(
+        (expected) =>
+          !allCommands.some((cmd) => validateCommandExecuted(cmd, [expected])),
+      );
+      const passed = rule.requireAllCommands
+        ? missing.length === 0
+        : missing.length < rule.expectedCommands.length;
+      return {
+        ruleId: rule.id,
+        passed,
+        message: passed
+          ? "Command requirement met"
+          : `Try running ${missing[0]}`,
+      };
+    }
+
     // Handle requireAllCommands mode - must check ALL expected commands were executed
     if (
       rule.requireAllCommands &&

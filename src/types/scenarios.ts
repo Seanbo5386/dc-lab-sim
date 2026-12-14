@@ -65,6 +65,10 @@ export interface ValidationRule {
 
   // NEW: Require ALL expected commands to be executed (not just one)
   requireAllCommands?: boolean;
+  /** Use the same command and argument matching as the mission panel. */
+  matchArguments?: boolean;
+  /** A specific diagnostic failure can itself be the intended observation. */
+  expectedFailure?: { exitCode: number; contains: string };
 
   // For output-match: regex pattern to match in command output
   outputPattern?: string;
@@ -498,6 +502,7 @@ export interface NarrativeStep {
     type: "command" | "output" | "state" | "none";
     command?: string;
     pattern?: string;
+    expectedFailure?: ValidationRule["expectedFailure"];
   };
   quiz?: NarrativeQuiz;
   autoFaults?: FaultInjectionConfig[];

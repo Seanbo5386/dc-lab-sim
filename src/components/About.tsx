@@ -15,9 +15,17 @@ import {
 
 const CHANGELOG = [
   {
+    version: "v1.7.1",
+    title: "Mission grading and diagnostic evidence",
+    current: true,
+    highlights: [
+      "Mission steps check the requested command and its arguments. Opening help or running a broken pipeline no longer earns credit.",
+      "The InfiniBand initialization lab starts MST before listing adapters. The XID 79 lab shows the fault in the kernel log and explains why DCGM cannot test the missing GPU.",
+    ],
+  },
+  {
     version: "v1.7.0",
     title: "Simulation Realism Overhaul",
-    current: true,
     highlights: [
       "Live GPU metrics now follow your active mission. Memory pressure, stalled jobs and power faults remain visible while you investigate.",
       "Power limits affect temperatures and clock speeds. Heavy load can trigger thermal shutdown, and a power cycle clears the underlying heat fault.",
