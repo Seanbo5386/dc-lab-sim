@@ -2916,7 +2916,7 @@ GPU 7: OK - temp: 73C - 18219 Gflop/s`,
     questionText:
       "Which dcgmi diag flag runs diagnostics on a specific DCGM group rather than the default group?",
     choices: [
-      "dcgmi diag -r 3 --group 2",
+      "dcgmi diag -r 3 --group-index 2",
       "dcgmi diag -r 3 -g 2",
       "dcgmi diag -r 3 --target-group 2",
       "dcgmi diag -r 3 -G 2",

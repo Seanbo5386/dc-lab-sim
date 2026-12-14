@@ -535,8 +535,7 @@ describe("ExamWorkspace", () => {
 
   it("calls submitExamAnswer when an answer is selected", async () => {
     await renderWithQuestions(onClose);
-    const radios = screen.getAllByRole("radio");
-    fireEvent.click(radios[1]); // Click second option (lspci)
+    fireEvent.click(screen.getByRole("radio", { name: "lspci" }));
     expect(mockSubmitExamAnswer).toHaveBeenCalledWith("q1", 1);
   });
 

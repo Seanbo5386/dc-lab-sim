@@ -1,3 +1,5 @@
+import { choiceOrder } from "@/utils/choiceOrder";
+import examBank from "@/data/examQuestions.json";
 import { describe, expect, it, vi } from "vitest";
 import { ScenarioContext } from "@/store/scenarioContext";
 import { createCustomCluster } from "@/utils/clusterFactory";
@@ -22,6 +24,50 @@ function session(arch: (typeof ALL_SYSTEM_TYPES)[number] = "DGX-H100") {
   return { sc, context };
 }
 describe("cross-tool state in a mission", () => {
+  it("keeps authored keys stable while varying display order across practice attempts", () => {
+    let seed = 83;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let b = 0,
+      total = 0;
+    for (const q of examBank.questions) {
+      const identity = q.choices.map((_, i) => i);
+      const order = choiceOrder(q.choices, random);
+      expect([...order].sort()).toEqual(identity);
+      if (
+        q.choices.some((c) => /both [a-d] and [a-d]|all of the above/i.test(c))
+      )
+        expect(order).toEqual(identity);
+      if (typeof q.correctAnswer !== "number") continue;
+      for (let i = 0; i < 1000; i++) {
+        if (choiceOrder(q.choices, random)[1] === q.correctAnswer) b++;
+        total++;
+      }
+    }
+    expect(b / total).toBeGreaterThan(0.2);
+    expect(b / total).toBeLessThan(0.3);
+  });
+  it.each(ALL_SYSTEM_TYPES)(
+    "renders a single GPU without a false off-bus warning or truncated units on %s",
+    (arch) => {
+      const { sc, context } = session(arch);
+      const sim = new NvidiaSmiSimulator();
+      const gpu = sc.getGPU("dgx-00", 3)!;
+      sc.updateGPU("dgx-00", 3, {
+        memoryUsed: gpu.memoryTotal,
+        utilization: 0,
+      });
+      const out = sim.execute(parse("nvidia-smi -i 3"), context).output;
+      expect(out).not.toContain("XID 79");
+      expect(out).toContain("P8");
+      expect(out).toContain(String(Math.round(gpu.powerLimit)) + "W");
+      expect(out).toContain(
+        String(gpu.memoryTotal) + "MiB / " + String(gpu.memoryTotal) + "MiB",
+      );
+    },
+  );
   it.each(ALL_SYSTEM_TYPES)("sees the actual rack expansion on %s", (arch) => {
     const { sc, context } = session(arch);
     const slurm = new SlurmSimulator();

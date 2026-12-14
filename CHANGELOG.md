@@ -14,6 +14,9 @@
 
 ### Fixed
 
+- Practice exams and deep mastery quizzes vary answer order without changing saved answer keys. Questions that refer to other options keep their original order.
+- Filtering the GPU table by device no longer reports healthy GPUs as missing. Power, memory and performance state stay readable on larger devices.
+
 - Review Mistakes shows the questions you most recently got wrong or tells you there is nothing to review yet
 - Timed exams submit themselves when the clock reaches zero, and leaving an exam with answers asks first
 - Weak Area Focus now uses your own exam history to pick the domains where you score below 70%

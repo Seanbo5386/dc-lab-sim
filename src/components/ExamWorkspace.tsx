@@ -1,3 +1,4 @@
+import { choiceOrder } from "@/utils/choiceOrder";
 import { useEffect, useRef, useState } from "react";
 import { useSimulationStore } from "@/store/simulationStore";
 import { useLearningStore } from "@/store/learningStore";
@@ -95,6 +96,7 @@ export function ExamWorkspace({
   } = useSimulationStore();
   const addExamAttempt = useLearningStore((state) => state.addExamAttempt);
   const examAttempts = useLearningStore((state) => state.examAttempts);
+  const [orders, setOrders] = useState<number[][]>([]);
   const [questions, setQuestions] = useState<ExamQuestion[]>([]);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "empty">(
     "loading",
@@ -164,6 +166,7 @@ export function ExamWorkspace({
         return;
       }
 
+      setOrders(selectedQuestions.map((q) => choiceOrder(q.choices ?? [])));
       setQuestions(selectedQuestions);
       setLoadState("ready");
 
@@ -587,7 +590,8 @@ export function ExamWorkspace({
 
               {/* Answer Choices with Feedback */}
               <div className="space-y-3 mb-6">
-                {currentQuestion.choices?.map((choice, idx) => {
+                {orders[currentQuestionIdx].map((idx) => {
+                  const choice = currentQuestion.choices?.[idx];
                   const isUserChoice = isAnswerSelected(idx);
                   const isCorrectChoice = isAnswerCorrect(idx);
 
@@ -826,7 +830,8 @@ export function ExamWorkspace({
 
             {/* Answer Choices */}
             <div className="space-y-3">
-              {currentQuestion.choices?.map((choice, idx) => {
+              {orders[currentQuestionIdx].map((idx) => {
+                const choice = currentQuestion.choices?.[idx];
                 const isSelected =
                   currentQuestion.type === "multiple-select"
                     ? Array.isArray(userAnswer) && userAnswer.includes(idx)

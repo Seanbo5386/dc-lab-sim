@@ -22,6 +22,10 @@ function getArchitecture(systemType?: string): string {
   return specs.system.generation;
 }
 
+function performanceState(gpu: GPU) {
+  return gpu.utilization > 50 ? "P0" : gpu.utilization > 10 ? "P2" : "P8";
+}
+
 type QueryFieldHandler = (
   gpu: GPU,
   node: {
@@ -174,10 +178,8 @@ const QUERY_FIELD_HANDLERS: Record<string, QueryFieldHandler> = {
   persistence_mode: (gpu) => (gpu.persistenceMode ? "Enabled" : "Disabled"),
 
   // Performance State
-  pstate: (gpu) =>
-    gpu.utilization > 50 ? "P0" : gpu.utilization > 10 ? "P2" : "P8",
-  performance_state: (gpu) =>
-    gpu.utilization > 50 ? "P0" : gpu.utilization > 10 ? "P2" : "P8",
+  pstate: performanceState,
+  performance_state: performanceState,
 
   // Fan
   "fan.speed": (gpu) =>
@@ -360,13 +362,8 @@ export class NvidiaSmiSimulator extends BaseSimulator {
   /**
    * Handle --version flag
    */
-  protected handleVersion(): CommandResult {
-    const node = this.getNode({
-      currentNode: "",
-      currentPath: "",
-      environment: {},
-      history: [],
-    });
+  protected handleVersion(context?: CommandContext): CommandResult {
+    const node = context ? this.getNode(context) : undefined;
     const driverVersion = node?.nvidiaDriverVersion || "535.129.03";
     const cudaVersion = node?.cudaVersion || "12.2";
 
@@ -382,7 +379,7 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     parsed = this.parseWithSchema(parsed.raw);
     // Handle root-level flags (--version, --help, -v, -h)
     if (this.hasAnyFlag(parsed, ["version", "v"])) {
-      return this.handleVersion();
+      return this.handleVersion(context);
     }
 
     if (this.hasAnyFlag(parsed, ["help", "h"])) {
@@ -598,7 +595,7 @@ export class NvidiaSmiSimulator extends BaseSimulator {
         (g) => g.id === targetGpuId && !this.hasGPUFallenOffBus(g),
       );
       return {
-        output: this.formatDefault(filteredGPUs, node.gpus.length),
+        output: this.formatDefault(filteredGPUs, node),
         exitCode: 0,
       };
     }
@@ -608,7 +605,7 @@ export class NvidiaSmiSimulator extends BaseSimulator {
       (gpu) => !this.hasGPUFallenOffBus(gpu),
     );
     return {
-      output: this.formatDefault(visibleGPUs, node.gpus.length),
+      output: this.formatDefault(visibleGPUs, node, node.gpus.length),
       exitCode: 0,
     };
   }
@@ -1387,7 +1384,11 @@ export class NvidiaSmiSimulator extends BaseSimulator {
     );
   }
 
-  private formatDefault(gpus: GPU[], totalGPUs?: number): string {
+  private formatDefault(
+    gpus: GPU[],
+    node: DGXNode,
+    totalGPUs?: number,
+  ): string {
     // SOURCE OF TRUTH: Column widths
     const COL_1 = 31; // GPU Name/Fan info
     const COL_2 = 22; // Bus ID/Memory
@@ -1433,13 +1434,7 @@ export class NvidiaSmiSimulator extends BaseSimulator {
       jitterMs: 100,
     });
 
-    const node = this.getNode({
-      currentNode: "",
-      currentPath: "",
-      environment: {},
-      history: [],
-    });
-    const driverVersion = node?.nvidiaDriverVersion || "535.129.03";
+    const driverVersion = node.nvidiaDriverVersion || "535.129.03";
     const cudaVersion = node?.cudaVersion || "12.2";
 
     let output = `${dateTimeStr}\n`;
@@ -1527,8 +1522,10 @@ export class NvidiaSmiSimulator extends BaseSimulator {
         ? "ERR"
         : Math.round(gpu.utilization).toString().padStart(3) + "%";
 
-      const col1_r2 = ` N/A   ${temp.padStart(4)}    P0    ${pwr}W / ${pwrMax}W `;
-      const col2_r2 = `   ${memUsed}MiB / ${memTotal}MiB `;
+      const power = `${pwr}W / ${pwrMax}W`;
+      const col1_r2 = ` N/A  ${temp.padStart(4)}  ${performanceState(gpu)} ${power.padStart(13)} `;
+      const col2_r2 =
+        `${memUsed}MiB / ${memTotal}MiB`.padStart(COL_2 - 1) + " ";
       // 3-space gap (not 6) so the longest abbreviation ("Prohibited" /
       // "E. Process", 10 chars) still fits within COL_3 (22) alongside the
       // fixed "     " + util(4) prefix, instead of being truncated mid-word.
@@ -1669,7 +1666,7 @@ export class NvidiaSmiSimulator extends BaseSimulator {
       const reasons = deriveThrottleReasons(g);
       const active = (v: boolean) => (v ? "Active" : "Not Active");
       output += `Fan Speed                                 : N/A\n`;
-      output += `Performance State                         : P0\n`;
+      output += `Performance State                         : ${performanceState(g)}\n`;
       output += `Clocks Throttle Reasons\n`;
       output += `    Idle                                  : ${active(reasons.idle)}\n`;
       output += `    Applications Clocks Setting           : ${active(reasons.appClocksSetting)}\n`;

@@ -36,10 +36,9 @@ jobs:
         run: npm run build
 
   e2e:
-    # The full desktop suite runs serially in CI (workers: 1 in
-    # playwright.config.ts); leave generous headroom over the measured runtime.
+    # Playwright 1.58.1 cannot install Chromium on Ubuntu 26.04.
     timeout-minutes: 60
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -58,7 +57,7 @@ jobs:
 
       # Desktop-only in CI keeps the job manageable; laptop-1366 and large-2560 remain local-only. The visual-regression spec self-skips on Linux via its win32 platform gate.
       - name: Run e2e tests (desktop viewport)
-        run: npx playwright test --project=desktop-1920
+        run: npx playwright test --project=desktop-1920 --workers=3
 
       - name: Upload report on failure
         uses: actions/upload-artifact@v4

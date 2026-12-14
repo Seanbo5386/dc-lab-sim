@@ -4,7 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-1.7.0-blue?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
-![Tests](https://img.shields.io/badge/tests-4450_unit_|_495_E2E-brightgreen?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-4457_unit_|_495_E2E-brightgreen?style=for-the-badge)
 ![NVIDIA](https://img.shields.io/badge/NVIDIA-76B900?style=for-the-badge&logo=nvidia&logoColor=white)
 ![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)
@@ -44,7 +44,7 @@ The NCP-AII certification exam tests hands-on datacenter skills — but most peo
 | **Architectures** | DGX A100, H100, H200, B200, GB200, VR200 (switchable from dashboard)                      |
 | **Learning**      | 3-tier progression (Guided > Choice > Realistic) with SM-2 spaced repetition              |
 | **Cloud Sync**    | Optional sign-in to save progress across devices (AWS Cognito)                            |
-| **Tests**         | 4,450 unit tests and 495 browser cases across three Playwright profiles |
+| **Tests**         | 4,457 unit tests and 495 browser cases across three Playwright profiles |
 
 ---
 
@@ -351,7 +351,7 @@ aws dynamodb scan --table-name Feedback-<your-stack-id> --region us-east-1
 
 ```bash
 npm run test           # Watch mode
-npm run test:run       # Single run (4,450 unit tests)
+npm run test:run       # Single run (4,457 unit tests)
 npm run test:coverage  # With coverage report
 npm run lint           # ESLint (0 errors, 0 warnings)
 npx playwright test    # 495 browser cases across 3 profiles
@@ -385,7 +385,7 @@ src/
 ├── cli/              # Data-driven CLI framework (215 CLI definitions)
 ├── data/             # Scenarios, exam questions, hardware specs
 ├── store/            # Zustand stores + sandbox context
-├── utils/            # 42 utility modules
+├── utils/            # 43 utility modules
 ├── types/            # TypeScript definitions
 └── App.tsx           # 5-tab layout (Simulator, Labs, Exams, Docs, About)
 ```
