@@ -240,7 +240,7 @@ describe("SlurmSimulator srun executable resolution with the registry loaded", (
     await simulator["initializeDefinitionRegistry"]();
   });
 
-  it("honors per-node GRES and leaves executable flags alone", () => {
+  it("honors per-node GRES and leaves executable flags alone", async () => {
     expect(
       simulator.executeSrun(parse("srun --gres=gpu:8 nvidia-smi -L"), context)
         .output,
@@ -261,6 +261,12 @@ describe("SlurmSimulator srun executable resolution with the registry loaded", (
         context,
       ).exitCode,
     ).toBe(0);
+    // Await the scheduled job while the store mock still belongs to this test.
+    await vi.waitFor(() =>
+      expect(
+        useSimulationStore.getState().allocateGPUsForJob,
+      ).toHaveBeenCalledWith("dgx-00", [0], expect.any(Number), 85),
+    );
     expect(simulator.executeSinfo(parse("sinfo -Nel"), context).exitCode).toBe(
       0,
     );

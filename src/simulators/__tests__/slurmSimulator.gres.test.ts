@@ -104,22 +104,32 @@ describe("SlurmSimulator GRES", () => {
   });
 
   describe("sbatch with GRES", () => {
-    it("should accept --gres=gpu:N flag", () => {
+    it("should accept --gres=gpu:N flag", async () => {
       const result = simulator.executeSbatch(
         parse("sbatch --gres=gpu:4 train.sh"),
         context,
       );
       expect(result.exitCode).toBe(0);
       expect(result.output).toContain("Submitted batch job");
+      await vi.waitFor(() =>
+        expect(
+          useSimulationStore.getState().allocateGPUsForJob,
+        ).toHaveBeenCalledOnce(),
+      );
     });
 
-    it("should accept --gres=gpu:type:N format", () => {
+    it("should accept --gres=gpu:type:N format", async () => {
       const result = simulator.executeSbatch(
         parse("sbatch --gres=gpu:h100:8 train.sh"),
         context,
       );
       expect(result.exitCode).toBe(0);
       expect(result.output).toContain("Submitted batch job");
+      await vi.waitFor(() =>
+        expect(
+          useSimulationStore.getState().allocateGPUsForJob,
+        ).toHaveBeenCalledOnce(),
+      );
     });
 
     it("should show GRES help in sbatch --help", async () => {
