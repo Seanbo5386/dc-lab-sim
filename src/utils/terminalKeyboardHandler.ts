@@ -112,7 +112,7 @@ function handleTabCompletion(
       result.completions[0],
       context,
     );
-    const suffix = getCompletionSuffix(result);
+    const suffix = getCompletionSuffix(result, result.completions[0]);
     const newLine = completed + suffix;
 
     redrawLine(term, config, newLine);
