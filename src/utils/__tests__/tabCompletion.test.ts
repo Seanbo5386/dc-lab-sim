@@ -316,4 +316,14 @@ describe('Tab Completion - Completion Suffix', () => {
     const result = { completions: ['/etc/slurm'], commonPrefix: '/etc/slurm', isPartial: false, type: 'path' as const };
     expect(getCompletionSuffix(result)).toBe(' ');
   });
+
+  it('should add a trailing slash after a directory path', () => {
+    const result = { completions: ['/root'], commonPrefix: '/root', isPartial: false, type: 'path' as const };
+    expect(getCompletionSuffix(result, '/root')).toBe('/');
+  });
+
+  it('should add a space after a file path', () => {
+    const result = { completions: ['/etc/passwd'], commonPrefix: '/etc/passwd', isPartial: false, type: 'path' as const };
+    expect(getCompletionSuffix(result, '/etc/passwd')).toBe(' ');
+  });
 });

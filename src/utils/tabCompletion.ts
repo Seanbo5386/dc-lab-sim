@@ -428,9 +428,17 @@ export function applyCompletion(
 }
 
 /**
+ * Check whether a simulated path refers to a directory
+ */
+export function isDirectoryPath(path: string): boolean {
+  const normalized = path.replace(/\/+$/, '') || '/';
+  return Object.prototype.hasOwnProperty.call(SIMULATED_PATHS, normalized);
+}
+
+/**
  * Get completion suffix (e.g., space after complete word)
  */
-export function getCompletionSuffix(result: CompletionResult): string {
+export function getCompletionSuffix(result: CompletionResult, completion?: string): string {
   if (result.isPartial) return '';
 
   // Add space after complete command or subcommand
@@ -438,8 +446,11 @@ export function getCompletionSuffix(result: CompletionResult): string {
     return ' ';
   }
 
-  // Paths might need trailing slash for directories
+  // Directory paths continue with '/', file paths get a separating space
   if (result.type === 'path') {
+    if (completion && isDirectoryPath(completion) && !completion.endsWith('/')) {
+      return '/';
+    }
     return ' ';
   }
 

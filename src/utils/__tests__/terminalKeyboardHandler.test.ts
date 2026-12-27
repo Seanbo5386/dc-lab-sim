@@ -102,3 +102,21 @@ describe("terminalKeyboardHandler history navigation", () => {
     expect(accepted?.searchMode).toBe(false);
   });
 });
+
+describe("terminalKeyboardHandler tab completion", () => {
+  it("completes a directory path with a trailing slash", () => {
+    const result = handleKeyboardInput(
+      "\t",
+      makeConfig({ currentLine: "cat /root" }),
+    );
+    expect(result?.currentLine).toBe("cat /root/");
+  });
+
+  it("completes a file path with a trailing space", () => {
+    const result = handleKeyboardInput(
+      "\t",
+      makeConfig({ currentLine: "cat /etc/pass" }),
+    );
+    expect(result?.currentLine).toBe("cat /etc/passwd ");
+  });
+});
