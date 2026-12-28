@@ -390,8 +390,17 @@ function App() {
             className={`bg-black border-t border-gray-800 px-6 py-3 transition-all duration-300 ${(showLabWorkspace && !activeScenario) || incidentState === "active" ? "xl:ml-[clamp(340px,30vw,560px)]" : ""}`}
           >
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-gray-400">
-              <div className="whitespace-nowrap">
-                v{import.meta.env.VITE_APP_VERSION}
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span>v{import.meta.env.VITE_APP_VERSION}</span>
+                <span aria-hidden="true">&bull;</span>
+                <a
+                  href="https://seanbo.io/"
+                  target="_blank"
+                  rel="noopener"
+                  className="underline underline-offset-2 hover:text-white transition-colors"
+                >
+                  Made by Seanbo
+                </a>
               </div>
               <div className="flex items-center gap-2 sm:gap-4">
                 <span className="flex items-center gap-1">
